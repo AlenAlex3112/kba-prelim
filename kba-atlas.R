@@ -10,8 +10,10 @@ library(jsonlite)
 #
 # Reporting frequency = share of complete checklists in a cell that recorded the species.
 # Change = v2 frequency - v1 frequency, shown as +/- % (percentage points).
-# Only cells with at least as many complete checklists in v2 as in v1 are used (cells with fewer
-# v2 checklists are still incompletely sampled), and only species recorded in both versions.
+# Two views, switchable in the page, each written to its own folder in site_dir:
+#   complete - cells with at least as many complete checklists in v2 as in v1
+#   partial  - all cells with checklists in both versions (v2 may still be incompletely sampled)
+# Only species recorded in both versions.
 #
 # The page itself is small: the cell grid, the frequencies, the species details and the photos
 # are written to site_dir, which is pushed with the project to GitHub, and the page loads them from there
@@ -85,34 +87,44 @@ message("Incomplete checklists left out: v1 ",
         n_distinct(ebd_v1$SAMPLING.EVENT.IDENTIFIER) - nrow(lists_v1), ", v2 ",
         n_distinct(ebd_v2$SAMPLING.EVENT.IDENTIFIER) - nrow(lists_v2))
 
-#cells with complete checklists in both versions, and at least as many in v2 as in v1;
-#cells with fewer v2 checklists than v1 are still incompletely sampled and are left out
+#complete checklists per cell, for cells with checklists in both versions
 cell_effort <- inner_join(count(lists_v1, cell_id, name = "n1"),
                           count(lists_v2, cell_id, name = "n2"), by = "cell_id")
-shared_cells <- cell_effort$cell_id[cell_effort$n2 >= cell_effort$n1]
+
+#two views of the map, each written to its own folder in site_dir:
+#  complete: cells with at least as many checklists in v2 as in v1 (v2 sampling complete)
+#  partial:  all cells with checklists in both versions, including cells where v2 has fewer
+#            checklists than v1 (still being sampled; the page draws these with a dashed outline)
+coverage_cells <- list(complete = cell_effort$cell_id[cell_effort$n2 >= cell_effort$n1],
+                       partial  = cell_effort$cell_id)
 
 #species recorded in both versions
 common_species <- intersect(rec_v1$species, rec_v2$species)
 
-message(nrow(cell_effort), " cells in both versions, ", length(shared_cells),
-        " with at least as many checklists in v2 as in v1 (", sum(cell_effort$n2 < cell_effort$n1),
-        " left out); ", length(common_species), " species in both versions")
+message(nrow(cell_effort), " cells in both versions: ", length(coverage_cells$complete),
+        " with complete v2 coverage, ", nrow(cell_effort) - length(coverage_cells$complete),
+        " partial; ", length(common_species), " species in both versions")
 
 
 # Cells ---------------------------------------------------------------------------
 
 cells <- read_sf(cells_file)
 
-cell_table <- cells %>%
-  filter(Cell_ID %in% shared_cells) %>%
+cell_table_all <- cells %>%
+  filter(Cell_ID %in% cell_effort$cell_id) %>%
   mutate(xmin = round(map_dbl(geometry, ~ st_bbox(.x)[["xmin"]]), 5),
          ymin = round(map_dbl(geometry, ~ st_bbox(.x)[["ymin"]]), 5)) %>%
   st_drop_geometry() %>%
   select(cell_id = Cell_ID, xmin, ymin) %>%
-  left_join(count(lists_v1, cell_id, name = "n1"), by = "cell_id") %>%
-  left_join(count(lists_v2, cell_id, name = "n2"), by = "cell_id") %>%
-  arrange(ymin, xmin) %>%
-  mutate(index = row_number() - 1)                     # 0-based, used by the page
+  left_join(cell_effort, by = "cell_id") %>%
+  arrange(ymin, xmin)
+
+#cells of one view, numbered from 0 in the order the page draws them
+cell_table_for <- function(cell_ids) {
+  cell_table_all %>%
+    filter(cell_id %in% cell_ids) %>%
+    mutate(index = row_number() - 1)
+}
 
 cell_size <- 0.0625
 
@@ -187,17 +199,20 @@ if (length(no_image) > 0) {
 
 # Reporting frequency per cell ---------------------------------------------------------
 
-#number of checklists with the species, per species per shared cell
+#number of checklists with the species, per species per cell (all cells with checklists in both)
 detections <- full_join(
-  rec_v1 %>% filter(cell_id %in% shared_cells, species %in% common_species) %>% count(species, cell_id, name = "d1"),
-  rec_v2 %>% filter(cell_id %in% shared_cells, species %in% common_species) %>% count(species, cell_id, name = "d2"),
+  rec_v1 %>% filter(cell_id %in% cell_effort$cell_id, species %in% common_species) %>% count(species, cell_id, name = "d1"),
+  rec_v2 %>% filter(cell_id %in% cell_effort$cell_id, species %in% common_species) %>% count(species, cell_id, name = "d2"),
   by = c("species", "cell_id")) %>%
-  mutate(across(c(d1, d2), ~ replace_na(.x, 0L))) %>%
-  left_join(select(cell_table, cell_id, index), by = "cell_id")
+  mutate(across(c(d1, d2), ~ replace_na(.x, 0L)))
 
-#total checklists with the species in shared cells, so the page can open on a well-recorded species
+#total checklists with the species in complete-coverage cells, so the page can open on a
+#well-recorded species
 species_table <- species_table %>%
-  left_join(detections %>% group_by(species) %>% summarise(n_lists = sum(d1 + d2), .groups = "drop"),
+  left_join(detections %>%
+              filter(cell_id %in% coverage_cells$complete) %>%
+              group_by(species) %>%
+              summarise(n_lists = sum(d1 + d2), .groups = "drop"),
             by = "species") %>%
   mutate(n_lists = replace_na(n_lists, 0L)) %>%
   arrange(tax_order)
@@ -205,20 +220,34 @@ species_table <- species_table %>%
 
 # Write the site folder ----------------------------------------------------------------
 
-unlink(file.path(site_dir, "freq"), recursive = TRUE)   # no stale files from an earlier run
-dir.create(file.path(site_dir, "freq"),   recursive = TRUE, showWarnings = FALSE)
+#no stale files from an earlier run (freq/ and cells.json were used before the two views)
+unlink(file.path(site_dir, c("freq", "cells.json", names(coverage_cells))), recursive = TRUE)
 dir.create(file.path(site_dir, "images"), recursive = TRUE, showWarnings = FALSE)
 
-#cells: [index-ordered] [cell_id, xmin, ymin, complete lists v1, complete lists v2]
-write_json(list(size  = cell_size,
-                cells = pmap(select(cell_table, cell_id, xmin, ymin, n1, n2), function(...) unname(list(...)))),
-           file.path(site_dir, "cells.json"), auto_unbox = TRUE, digits = NA)
+#per view, in site_dir/<view>/:
+#  cells.json        [cell_id, xmin, ymin, complete lists v1, complete lists v2], in index order
+#  freq/<slug>.json  [cell index, checklists with the species v1, v2], cells with a record only
+write_coverage <- function(view, cell_ids) {
+  view_dir <- file.path(site_dir, view)
+  dir.create(file.path(view_dir, "freq"), recursive = TRUE, showWarnings = FALSE)
 
-#one file per species: [cell index, checklists with the species v1, v2], cells with a record only
-walk(split(detections, detections$species), function(d) {
-  write_json(list(c = pmap(select(d, index, d1, d2), function(...) unname(list(...)))),
-             file.path(site_dir, "freq", paste0(slugify(d$species[1]), ".json")), auto_unbox = TRUE)
-})
+  cell_table <- cell_table_for(cell_ids)
+  write_json(list(size  = cell_size,
+                  cells = pmap(select(cell_table, cell_id, xmin, ymin, n1, n2), function(...) unname(list(...)))),
+             file.path(view_dir, "cells.json"), auto_unbox = TRUE, digits = NA)
+
+  view_detections <- detections %>%
+    inner_join(select(cell_table, cell_id, index), by = "cell_id")
+  walk(split(view_detections, view_detections$species), function(d) {
+    write_json(list(c = pmap(select(d, index, d1, d2), function(...) unname(list(...)))),
+               file.path(view_dir, "freq", paste0(slugify(d$species[1]), ".json")), auto_unbox = TRUE)
+  })
+
+  message(view, ": ", nrow(cell_table), " cells, ", n_distinct(view_detections$species),
+          " species with records")
+}
+
+iwalk(coverage_cells, ~ write_coverage(.y, .x))
 
 #species list with photo credit and SoIB details, in taxonomic order
 write_json(pmap(species_table, function(species, scientific, slug, credit, soib_sheet, details,
@@ -273,6 +302,13 @@ html_template <- r"---(<!doctype html>
   header { padding: 10px 16px; border-bottom: 1px solid var(--line); }
   header h1 { margin: 0; font-size: 17px; }
   header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .coverage { display: inline-flex; margin-top: 8px; border: 1px solid var(--line); border-radius: 6px;
+              overflow: hidden; }
+  .coverage button { font: inherit; font-size: 13px; padding: 5px 12px; background: var(--bg);
+                     color: var(--text); border: 0; cursor: pointer; }
+  .coverage button + button { border-left: 1px solid var(--line); }
+  .coverage button:hover { background: var(--hover); }
+  .coverage button[aria-pressed="true"] { background: var(--accent); color: var(--bg); }
   #map { flex: 1; background: #f0f0ee; }
   aside { width: 380px; border-left: 1px solid var(--line); background: var(--panel);
           display: flex; flex-direction: column; min-height: 0; }
@@ -319,6 +355,8 @@ html_template <- r"---(<!doctype html>
     header { order: 1; padding: 10px 16px 8px; border-bottom: 0; }
     header h1 { font-size: 16px; }
     header p { font-size: 12px; }
+    .coverage { display: flex; }
+    .coverage button { flex: 1; padding: 8px 6px; }
     .search { order: 2; position: sticky; top: 0; z-index: 1001; background: var(--panel);
               padding: 8px 16px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
     .search input { font-size: 16px; padding: 10px 12px; }   /* 16px stops iOS zooming in */
@@ -344,6 +382,10 @@ html_template <- r"---(<!doctype html>
     <header>
       <h1 id="title">Change in reporting frequency</h1>
       <p id="subtitle"></p>
+      <div class="coverage" role="group" aria-label="Cells shown">
+        <button type="button" data-view="complete" aria-pressed="true">Complete coverage</button>
+        <button type="button" data-view="partial" aria-pressed="false">Partial coverage</button>
+      </div>
     </header>
     <div id="map"></div>
   </div>
@@ -370,8 +412,12 @@ const BINS = [
 const NOT_RECORDED = "#ffffff";
 const binFor = d => BINS.find(b => d <= b.max) || BINS[BINS.length - 1];
 
-document.getElementById("subtitle").textContent =
-  `${LABELS.season} season, v1 (${LABELS.v1}) to v2 (${LABELS.v2}). Cells with at least as many checklists in v2 as in v1.`;
+// two views, each with its own files in BASE/<view>/: cells.json and freq/<species>.json
+const VIEWS = {
+  complete: n => `${n} cells where v2 has at least as many checklists as v1.`,
+  partial:  n => `${n} cells surveyed in both versions; dashed cells have fewer v2 checklists than v1 (still being sampled).`
+};
+const partialCell = (n1, n2) => n2 < n1;
 
 const map = L.map("map", { zoomSnap: 0.25 });
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
@@ -389,7 +435,8 @@ legend.onAdd = () => {
     "<b>Change in reporting frequency</b>" +
     '<div class="legend-body">' +
     BINS.slice().reverse().map(b => `<i style="background:${b.color}"></i>${b.label}`).join("<br>") +
-    `<br><i style="background:${NOT_RECORDED}"></i>Not recorded in either</div>`;
+    `<br><i style="background:${NOT_RECORDED}"></i>Not recorded in either` +
+    '<span class="legend-partial"><br><i style="background:#fff;border:1.5px dashed #555"></i>v2 still being sampled</span></div>';
   const toggle = div.querySelector(".legend-toggle");
   toggle.onclick = () => {
     const open = div.classList.toggle("open");
@@ -401,19 +448,47 @@ legend.onAdd = () => {
 };
 legend.addTo(map);
 
-let cells = [], rects = [], species = [], current = null;
-const freqCache = {};
+let view = location.hash === "#partial" ? "partial" : "complete";
+let cells = [], rects = [], species = [], current = null, fitted = false;
+const cellLayer = L.layerGroup().addTo(map);
+const viewCache = {}, freqCache = {};
 const pct = x => `${Math.round(x)}%`;
 const signed = x => (x > 0 ? "+" : x < 0 ? "\u2212" : "\u00b1") + `${Math.abs(Math.round(x))}%`;
 
 function drawCells(size) {
-  rects = cells.map(([id, x, y]) =>
-    L.rectangle([[y, x], [y + size, x + size]], {
-      weight: 0.5, color: "#8a8a8a", fillColor: NOT_RECORDED, fillOpacity: 0.85
-    }).addTo(map));
-  const b = L.latLngBounds(cells.map(([id, x, y]) => [y, x]));
-  map.fitBounds(b.pad(0.05));
+  cellLayer.clearLayers();
+  rects = cells.map(([id, x, y, n1, n2]) => {
+    const partial = partialCell(n1, n2);
+    return L.rectangle([[y, x], [y + size, x + size]], {
+      weight: partial ? 1.2 : 0.5, color: partial ? "#555555" : "#8a8a8a", dashArray: partial ? "3 3" : null,
+      fillColor: NOT_RECORDED, fillOpacity: 0.85
+    }).addTo(cellLayer);
+  });
+  if (!fitted) {
+    map.fitBounds(L.latLngBounds(cells.map(([id, x, y]) => [y, x])).pad(0.05));
+    fitted = true;
+  }
 }
+
+// switches between complete and partial coverage, keeping the species and the map position
+async function loadView(v) {
+  if (!viewCache[v]) viewCache[v] = await fetch(`${BASE}${v}/cells.json`).then(r => r.json());
+  view = v;
+  cells = viewCache[v].cells;
+  drawCells(viewCache[v].size);
+  document.getElementById("subtitle").textContent =
+    `${LABELS.season} season, v1 (${LABELS.v1}) to v2 (${LABELS.v2}). ${VIEWS[v](cells.length)}`;
+  document.querySelectorAll(".coverage button").forEach(b =>
+    b.setAttribute("aria-pressed", b.dataset.view === v));
+  document.querySelector(".legend-partial").style.display = v === "partial" ? "" : "none";
+  try { history.replaceState(null, "", v === "partial" ? "#partial" : location.pathname + location.search); }
+  catch (e) { /* some browsers refuse this for pages opened from disk */ }
+  map.closePopup();
+  if (current) await colourSpecies(current);
+}
+
+document.querySelectorAll(".coverage button").forEach(b =>
+  b.addEventListener("click", () => { if (b.dataset.view !== view) loadView(b.dataset.view); }));
 
 function colourCells(freq) {
   const byIndex = new Map(freq.c.map(([i, d1, d2]) => [i, [d1, d2]]));
@@ -427,6 +502,7 @@ function colourCells(freq) {
     } else {
       tip = `Not recorded<br>v1: ${n1} lists, v2: ${n2} lists`;
     }
+    if (partialCell(n1, n2)) tip += "<br><i>v2 still being sampled</i>";
     rects[i].setStyle({ fillColor: fill });
     const html = `${tip}<br><span style="color:#777">Cell ${id}</span>`;
     if (noHover) rects[i].unbindPopup().bindPopup(html, { closeButton: false, autoPanPadding: [16, 16] });
@@ -496,11 +572,17 @@ async function selectSpecies(sp) {
   showCard(sp);
   search.placeholder = `Search species (showing ${sp.name})`;
   document.getElementById("title").textContent = `Change in reporting frequency: ${sp.name}`;
-  if (!freqCache[sp.slug]) {
-    const r = await fetch(`${BASE}freq/${sp.slug}.json`);
-    freqCache[sp.slug] = r.ok ? await r.json() : { c: [] };
+  await colourSpecies(sp);
+}
+
+// species with no records in the cells of a view have no file there: all cells "not recorded"
+async function colourSpecies(sp) {
+  const v = view, key = `${v}/${sp.slug}`;
+  if (!freqCache[key]) {
+    const r = await fetch(`${BASE}${v}/freq/${sp.slug}.json`);
+    freqCache[key] = r.ok ? await r.json() : { c: [] };
   }
-  if (current === sp) colourCells(freqCache[sp.slug]);
+  if (current === sp && view === v) colourCells(freqCache[key]);
 }
 
 function renderList() {
@@ -525,12 +607,9 @@ document.addEventListener("click", e => {
   if (!e.target.closest(".search") && !e.target.closest("#list")) app.classList.remove("picking");
 });
 
-Promise.all([fetch(BASE + "cells.json").then(r => r.json()),
-             fetch(BASE + "species.json").then(r => r.json())])
-  .then(([c, s]) => {
-    cells = c.cells;
+Promise.all([loadView(view), fetch(BASE + "species.json").then(r => r.json())])
+  .then(([, s]) => {
     species = s;
-    drawCells(c.size);
     const start = species.reduce((a, b) => (b.n > a.n ? b : a));
     selectSpecies(start);
     scrollListToActive();

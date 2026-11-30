@@ -16,3 +16,6 @@ private-kba.R
 
 # local eBird export used for checklists missing from ebd (raw eBird data)
 data/extra*ebd*.txt
+
+# local effort comparison workbook (kba-effort.R)
+output/effort_by_cell_*.xlsx
