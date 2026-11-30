@@ -477,7 +477,8 @@ dir.create(dirname(out_html), recursive = TRUE, showWarnings = FALSE)
 write_page(out_html, base_url)                         # the page to share
 write_page(file.path(site_dir, "index.html"), base_url)  # same page, for GitHub Pages
 
-writeLines(c(paste0("# ", repo_name),
+#README for site_dir: written only if it does not exist yet, so edits made to it are kept
+if (!file.exists(file.path(site_dir, "README.md"))) writeLines(c(paste0("# ", repo_name),
              "",
              paste0("Data for the KBA Kerala atlas: change in reporting frequency of bird species ",
                     "between wet season v1 (", labels$v1, ") and v2 (", labels$v2, "), by KBA cell."),

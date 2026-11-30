@@ -1,8 +1,8 @@
 # kba-prelim
 
-Data for the KBA Kerala atlas: change in reporting frequency of bird species between wet season v1 (2015–2020) and v2 (2026), by KBA cell.
+Data for the KBA Kerala atlas: change in reporting frequency of bird species between wet season v1 (2015–2020) and v2 (2026-), per Kerala Bird Atlas Cells (6.6km x 6.6km).
 
-- `cells.json`: cells with checklists in both versions: [cell id, west, south, complete lists v1, v2]
+- `cells.json`: cells with equal coverage in both versions: [cell id, west, south, complete lists v1, v2]
 - `species.json`: species recorded in both versions, with photo credit and State of India's Birds 2023 details
 - `freq/<species>.json`: per cell [cell index, checklists with the species v1, v2]
 - `images/`: species photos
