@@ -14,8 +14,7 @@ library(jsonlite)
 #
 # The page itself is small: the cell grid, the frequencies, the species details and the photos
 # are written to site_dir, which is pushed with the project to GitHub, and the page loads them from there
-# through jsDelivr. site_dir also gets an index.html that loads the files from its own folder
-# (for GitHub Pages, or for testing with a local web server).
+# through jsDelivr. site_dir also gets a copy of the page as index.html (for GitHub Pages).
 
 
 # Settings --------------------------------------------------------------------
@@ -473,8 +472,10 @@ write_page <- function(path, base) {
 }
 
 dir.create(dirname(out_html), recursive = TRUE, showWarnings = FALSE)
-write_page(out_html, base_url)                         # the page to share, loads from GitHub
-write_page(file.path(site_dir, "index.html"), "./")    # loads from its own folder
+#both pages load the data from GitHub through jsDelivr, so they also work when opened as a file
+#(a page loading from its own folder is blocked by the browser when opened from disk)
+write_page(out_html, base_url)                         # the page to share
+write_page(file.path(site_dir, "index.html"), base_url)  # same page, for GitHub Pages
 
 writeLines(c(paste0("# ", repo_name),
              "",
