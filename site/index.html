@@ -24,7 +24,7 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
                font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  .app { display: flex; height: 100vh; }
+  .app { display: flex; height: 100vh; height: 100dvh; }
   .map-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   header { padding: 10px 16px; border-bottom: 1px solid var(--line); }
   header h1 { margin: 0; font-size: 17px; }
@@ -36,7 +36,7 @@
   .search input { width: 100%; padding: 8px 10px; font: inherit; color: var(--text);
                   background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
   #list { list-style: none; margin: 0; padding: 0 8px; height: 180px; overflow-y: auto;
-          border-bottom: 1px solid var(--line); }
+          border-bottom: 1px solid var(--line); position: relative; }
   #list li { padding: 5px 8px; border-radius: 4px; cursor: pointer; }
   #list li:hover { background: var(--hover); }
   #list li.active { background: var(--accent); color: var(--bg); }
@@ -59,12 +59,38 @@
   .legend b { display: block; margin-bottom: 4px; }
   .legend i { display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px;
               border: 1px solid #9a9a9a; }
-  .leaflet-tooltip { font-size: 12px; line-height: 1.45; }
+  .legend-toggle { display: none; font: inherit; font-weight: 600; color: #1f1f1f; background: none;
+                   border: 0; padding: 2px 0; cursor: pointer; }
+  .leaflet-tooltip, .leaflet-popup-content { font-size: 12px; line-height: 1.45; }
+  .leaflet-popup-content { margin: 10px 14px; }
+
+  /* tablets: narrower species panel */
+  @media (max-width: 1024px) { aside { width: 320px; } }
+
+  /* phones: header, species search (stays on top), map, species card, one under the other */
   @media (max-width: 760px) {
+    html, body { height: auto; }
     .app { flex-direction: column; height: auto; }
-    .map-wrap { height: 70vh; }
-    aside { width: 100%; border-left: 0; border-top: 1px solid var(--line); }
-    header { padding: 10px 16px; }
+    .map-wrap, aside { display: contents; }
+    header { order: 1; padding: 10px 16px 8px; border-bottom: 0; }
+    header h1 { font-size: 16px; }
+    header p { font-size: 12px; }
+    .search { order: 2; position: sticky; top: 0; z-index: 1001; background: var(--panel);
+              padding: 8px 16px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .search input { font-size: 16px; padding: 10px 12px; }   /* 16px stops iOS zooming in */
+    #list { order: 3; display: none; height: auto; max-height: 45vh; background: var(--panel);
+            position: sticky; top: 61px; z-index: 1001; box-shadow: 0 4px 8px rgba(0,0,0,0.15); }
+    .app.picking #list { display: block; }
+    #list li { padding: 11px 8px; }
+    #map { order: 4; flex: none; height: 62vh; height: 62svh; min-height: 320px; }
+    .card { order: 5; flex: none; overflow: visible; background: var(--panel);
+            border-top: 1px solid var(--line); padding: 16px 16px 24px; }
+    .card h2 { font-size: 18px; }
+    .legend { font-size: 11px; padding: 6px 8px; }
+    .legend-toggle { display: block; }
+    .legend b { display: none; }
+    .legend .legend-body { display: none; margin-top: 4px; }
+    .legend.open .legend-body { display: block; }
   }
 </style>
 </head>
@@ -101,19 +127,32 @@ const NOT_RECORDED = "#ffffff";
 const binFor = d => BINS.find(b => d <= b.max) || BINS[BINS.length - 1];
 
 document.getElementById("subtitle").textContent =
-  `${LABELS.season} season, v1 (${LABELS.v1}) to v2 (${LABELS.v2}). Cells with checklists in both versions.`;
+  `${LABELS.season} season, v1 (${LABELS.v1}) to v2 (${LABELS.v2}). Cells with at least as many checklists in v2 as in v1.`;
 
 const map = L.map("map", { zoomSnap: 0.25 });
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
   maxZoom: 16, attribution: "Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"
 }).addTo(map);
 
+const isPhone = () => window.matchMedia("(max-width: 760px)").matches;
+const noHover = window.matchMedia("(hover: none)").matches;   // touch screens: tap a cell for details
+
+// legend; on phones it folds into a "Legend" button
 const legend = L.control({ position: "bottomleft" });
 legend.onAdd = () => {
   const div = L.DomUtil.create("div", "legend");
-  div.innerHTML = "<b>Change in reporting frequency</b>" +
+  div.innerHTML = '<button class="legend-toggle" type="button" aria-expanded="false">Legend ▴</button>' +
+    "<b>Change in reporting frequency</b>" +
+    '<div class="legend-body">' +
     BINS.slice().reverse().map(b => `<i style="background:${b.color}"></i>${b.label}`).join("<br>") +
-    `<br><i style="background:${NOT_RECORDED}"></i>Not recorded in either`;
+    `<br><i style="background:${NOT_RECORDED}"></i>Not recorded in either</div>`;
+  const toggle = div.querySelector(".legend-toggle");
+  toggle.onclick = () => {
+    const open = div.classList.toggle("open");
+    toggle.setAttribute("aria-expanded", open);
+    toggle.textContent = open ? "Legend ▾" : "Legend ▴";
+  };
+  L.DomEvent.disableClickPropagation(div);
   return div;
 };
 legend.addTo(map);
@@ -145,7 +184,9 @@ function colourCells(freq) {
       tip = `Not recorded<br>v1: ${n1} lists, v2: ${n2} lists`;
     }
     rects[i].setStyle({ fillColor: fill });
-    rects[i].unbindTooltip().bindTooltip(`${tip}<br><span style="color:#777">Cell ${id}</span>`, { sticky: true });
+    const html = `${tip}<br><span style="color:#777">Cell ${id}</span>`;
+    if (noHover) rects[i].unbindPopup().bindPopup(html, { closeButton: false, autoPanPadding: [16, 16] });
+    else rects[i].unbindTooltip().bindTooltip(html, { sticky: true });
   });
 }
 
@@ -182,10 +223,34 @@ function showCard(sp) {
   }
 }
 
+const app = document.querySelector(".app");
+const search = document.getElementById("search");
+const list = document.getElementById("list");
+
+// scrolls the list (not the page) so the selected species is in view
+function scrollListToActive() {
+  const li = list.querySelector("li.active");
+  if (li) list.scrollTop = li.offsetTop - list.clientHeight / 2 + li.offsetHeight / 2;
+}
+
+// picked from the list: on phones close the list and bring the map into view
+function pickSpecies(sp) {
+  selectSpecies(sp);
+  if (isPhone()) {
+    app.classList.remove("picking");
+    search.value = "";
+    search.blur();
+    renderList();
+    document.getElementById("map").scrollIntoView({ behavior: "smooth", block: "start" });
+    map.closePopup();
+  }
+}
+
 async function selectSpecies(sp) {
   current = sp;
   renderList();
   showCard(sp);
+  search.placeholder = `Search species (showing ${sp.name})`;
   document.getElementById("title").textContent = `Change in reporting frequency: ${sp.name}`;
   if (!freqCache[sp.slug]) {
     const r = await fetch(`${BASE}freq/${sp.slug}.json`);
@@ -195,18 +260,26 @@ async function selectSpecies(sp) {
 }
 
 function renderList() {
-  const q = document.getElementById("search").value.trim().toLowerCase();
-  const list = document.getElementById("list");
+  const q = search.value.trim().toLowerCase();
   const shown = species.filter(s => !q || s.name.toLowerCase().includes(q) || s.sci.toLowerCase().includes(q));
   list.replaceChildren(...shown.map(s => {
     const li = el("li", { className: s === current ? "active" : "" }, s.name);
-    li.onclick = () => selectSpecies(s);
+    li.onclick = () => pickSpecies(s);
     return li;
   }));
   if (!shown.length) list.append(el("li", { className: "empty" }, "No species found"));
 }
 
-document.getElementById("search").addEventListener("input", renderList);
+search.addEventListener("input", () => { app.classList.add("picking"); renderList(); });
+search.addEventListener("focus", () => { app.classList.add("picking"); scrollListToActive(); });
+search.addEventListener("keydown", e => {
+  if (e.key === "Escape") { app.classList.remove("picking"); search.blur(); }
+  if (e.key === "Enter") { const first = list.querySelector("li:not(.empty)"); if (first) first.click(); }
+});
+// tapping outside the search box and the list closes the list
+document.addEventListener("click", e => {
+  if (!e.target.closest(".search") && !e.target.closest("#list")) app.classList.remove("picking");
+});
 
 Promise.all([fetch(BASE + "cells.json").then(r => r.json()),
              fetch(BASE + "species.json").then(r => r.json())])
@@ -216,7 +289,7 @@ Promise.all([fetch(BASE + "cells.json").then(r => r.json()),
     drawCells(c.size);
     const start = species.reduce((a, b) => (b.n > a.n ? b : a));
     selectSpecies(start);
-    document.querySelector("#list li.active")?.scrollIntoView({ block: "center" });
+    scrollListToActive();
   })
   .catch(err => {
     document.getElementById("subtitle").textContent = "Could not load the data: " + err.message;
