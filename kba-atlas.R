@@ -1,0 +1,493 @@
+setwd("C:/Users/alena/Desktop/kba-prelim")
+
+library(tidyverse)
+library(readxl)
+library(sf)
+library(jsonlite)
+
+# Builds an HTML map of the change in reporting frequency of each bird species between
+# KBA wet season v1 (2015-2020) and v2 (2026), by KBA cell.
+#
+# Reporting frequency = share of complete checklists in a cell that recorded the species.
+# Change = v2 frequency - v1 frequency, shown as +/- % (percentage points).
+# Only cells with checklists in both versions are used, and only species recorded in both.
+#
+# The page itself is small: the cell grid, the frequencies, the species details and the photos
+# are written to site_dir, which is pushed with the project to GitHub, and the page loads them from there
+# through jsDelivr. site_dir also gets an index.html that loads the files from its own folder
+# (for GitHub Pages, or for testing with a local web server).
+
+
+# Settings --------------------------------------------------------------------
+
+repo_user   <- "AlenAlex3112"
+repo_name   <- "kba-prelim"
+repo_branch <- "main"
+site_dir    <- "site"                                   # folder of the GitHub repo the page loads from
+base_url    <- sprintf("https://cdn.jsdelivr.net/gh/%s/%s@%s/%s/", repo_user, repo_name, repo_branch, site_dir)
+
+season      <- "wet"
+out_html    <- file.path("output", paste0("kba_atlas_", season, ".html"))
+
+ebd_v1_file  <- paste0("data/kba_ebd_", season, "_v1.rds")
+ebd_v2_file  <- paste0("data/kba_ebd_", season, "_v2.rds")
+cells_file   <- "kba-v1/Shapefile/Shapefile/KBA.Cells.shp"
+image_dir    <- "data/cropped_480x320"                  # <COMMON NAME>.jpg
+credits_file <- "data/image-contributors.xlsx"          # COMMON.NAME, SCIENTIFIC.NAME, contributor
+soib_file    <- "data/SoIB_2023_main_2025.xlsx"         # Kerala sheet, India sheet as fallback
+
+#categories counted as a record of the species (subspecies groups and domestic forms already
+#carry the species name in COMMON.NAME); spuh, slash and hybrid records are left out
+species_categories <- c("species", "issf", "domestic", "form")
+
+#eBird names that differ from SoIB (taxonomy changes after SoIB 2023): eBird name = SoIB English name
+soib_name_fixes <- c("Little Heron" = "Striated Heron")
+
+#SoIB columns shown in the species panel, with their labels
+soib_fields <- c("SoIB 2023 Priority Status"             = "SoIB priority",
+                 "SoIB 2023 Long-term Trend Status"      = "Long-term trend",
+                 "SoIB 2023 Current Annual Trend Status" = "Current annual trend",
+                 "IUCN Category"                         = "IUCN category",
+                 "Endemicity"                            = "Endemicity",
+                 "Habitat Specialization"                = "Habitat",
+                 "Migratory Status within India"         = "Migratory status",
+                 "Diet Guild"                            = "Diet",
+                 "WPA Schedule"                          = "WPA schedule")
+
+
+# Data --------------------------------------------------------------------------
+
+ebd_v1 <- readRDS(ebd_v1_file)
+ebd_v2 <- readRDS(ebd_v2_file)
+
+#complete checklists and their cell (zero-species checklists are complete lists too)
+complete_lists <- function(ebd) {
+  ebd %>%
+    filter(ALL.SPECIES.REPORTED, !is.na(cell_id)) %>%
+    distinct(list_id = SAMPLING.EVENT.IDENTIFIER, cell_id)
+}
+
+#one row per species per checklist
+species_records <- function(ebd) {
+  ebd %>%
+    filter(ALL.SPECIES.REPORTED, !is.na(cell_id), CATEGORY %in% species_categories,
+           !is.na(COMMON.NAME)) %>%
+    distinct(list_id = SAMPLING.EVENT.IDENTIFIER, cell_id, species = COMMON.NAME,
+             scientific = SCIENTIFIC.NAME, TAXONOMIC.ORDER)
+}
+
+lists_v1 <- complete_lists(ebd_v1)
+lists_v2 <- complete_lists(ebd_v2)
+rec_v1   <- species_records(ebd_v1)
+rec_v2   <- species_records(ebd_v2)
+
+message("Incomplete checklists left out: v1 ",
+        n_distinct(ebd_v1$SAMPLING.EVENT.IDENTIFIER) - nrow(lists_v1), ", v2 ",
+        n_distinct(ebd_v2$SAMPLING.EVENT.IDENTIFIER) - nrow(lists_v2))
+
+#cells with complete checklists in both versions
+shared_cells <- intersect(lists_v1$cell_id, lists_v2$cell_id)
+
+#species recorded in both versions
+common_species <- intersect(rec_v1$species, rec_v2$species)
+
+message(length(shared_cells), " cells in both versions, ", length(common_species),
+        " species in both versions")
+
+
+# Cells ---------------------------------------------------------------------------
+
+cells <- read_sf(cells_file)
+
+cell_table <- cells %>%
+  filter(Cell_ID %in% shared_cells) %>%
+  mutate(xmin = round(map_dbl(geometry, ~ st_bbox(.x)[["xmin"]]), 5),
+         ymin = round(map_dbl(geometry, ~ st_bbox(.x)[["ymin"]]), 5)) %>%
+  st_drop_geometry() %>%
+  select(cell_id = Cell_ID, xmin, ymin) %>%
+  left_join(count(lists_v1, cell_id, name = "n1"), by = "cell_id") %>%
+  left_join(count(lists_v2, cell_id, name = "n2"), by = "cell_id") %>%
+  arrange(ymin, xmin) %>%
+  mutate(index = row_number() - 1)                     # 0-based, used by the page
+
+cell_size <- 0.0625
+
+
+# Species details -------------------------------------------------------------------
+
+slugify <- function(x) str_replace_all(str_to_lower(x), "[^a-z0-9]+", "-") %>% str_remove_all("^-|-$")
+
+species_table <- bind_rows(rec_v1, rec_v2) %>%
+  filter(species %in% common_species) %>%
+  group_by(species) %>%
+  summarise(scientific = first(scientific),
+            tax_order  = min(TAXONOMIC.ORDER, na.rm = TRUE),
+            .groups = "drop") %>%
+  mutate(slug = slugify(species))
+
+#SoIB: matched on eBird English name, then SoIB English name, then scientific name;
+#Kerala sheet first, India sheet for species not in the Kerala sheet
+soib_sheets <- list(Kerala = read_excel(soib_file, sheet = "Kerala"),
+                    India  = read_excel(soib_file, sheet = "India"))
+
+soib_keys <- imap_dfr(soib_sheets, function(sheet, sheet_name) {
+  sheet <- mutate(sheet, soib_row = row_number(), soib_sheet = sheet_name)
+  bind_rows(transmute(sheet, key = `eBird English Name`,    key_type = 1, soib_sheet, soib_row),
+            transmute(sheet, key = `English Name`,          key_type = 2, soib_sheet, soib_row),
+            transmute(sheet, key = `eBird Scientific Name`, key_type = 3, soib_sheet, soib_row))
+}) %>%
+  filter(!is.na(key)) %>%
+  mutate(sheet_rank = match(soib_sheet, names(soib_sheets)))
+
+soib_match <- bind_rows(transmute(species_table, species, key = coalesce(unname(soib_name_fixes[species]), species),
+                                  name_type = "species"),
+                        transmute(species_table, species, key = scientific, name_type = "scientific")) %>%
+  inner_join(soib_keys, by = "key", relationship = "many-to-many") %>%
+  filter((name_type == "species" & key_type %in% 1:2) | (name_type == "scientific" & key_type == 3)) %>%
+  arrange(species, sheet_rank, key_type) %>%
+  group_by(species) %>%
+  slice(1) %>%
+  ungroup() %>%
+  select(species, soib_sheet, soib_row)
+
+soib_details <- soib_match %>%
+  mutate(details = map2(soib_sheet, soib_row, function(sheet_name, row) {
+    values <- soib_sheets[[sheet_name]][row, names(soib_fields)] %>% unlist() %>% as.character()
+    keep <- !is.na(values) & values != ""
+    set_names(as.list(values[keep]), soib_fields[keep])
+  })) %>%
+  select(species, soib_sheet, details)
+
+no_soib <- setdiff(species_table$species, soib_match$species)
+if (length(no_soib) > 0) {
+  warning(length(no_soib), " species not found in SoIB: ", paste(no_soib, collapse = ", "), call. = FALSE)
+}
+
+#photo credits and images
+credits <- read_excel(credits_file) %>%
+  distinct(COMMON.NAME, .keep_all = TRUE) %>%
+  select(species = COMMON.NAME, credit = contributor)
+
+species_table <- species_table %>%
+  left_join(credits, by = "species") %>%
+  left_join(soib_details, by = "species") %>%
+  mutate(image_source = file.path(image_dir, paste0(species, ".jpg")),
+         has_image    = file.exists(image_source),
+         image        = if_else(has_image, paste0("images/", slug, ".jpg"), NA_character_))
+
+no_image <- species_table$species[!species_table$has_image]
+if (length(no_image) > 0) {
+  warning(length(no_image), " species without an image: ", paste(no_image, collapse = ", "), call. = FALSE)
+}
+
+
+# Reporting frequency per cell ---------------------------------------------------------
+
+#number of checklists with the species, per species per shared cell
+detections <- full_join(
+  rec_v1 %>% filter(cell_id %in% shared_cells, species %in% common_species) %>% count(species, cell_id, name = "d1"),
+  rec_v2 %>% filter(cell_id %in% shared_cells, species %in% common_species) %>% count(species, cell_id, name = "d2"),
+  by = c("species", "cell_id")) %>%
+  mutate(across(c(d1, d2), ~ replace_na(.x, 0L))) %>%
+  left_join(select(cell_table, cell_id, index), by = "cell_id")
+
+#total checklists with the species in shared cells, so the page can open on a well-recorded species
+species_table <- species_table %>%
+  left_join(detections %>% group_by(species) %>% summarise(n_lists = sum(d1 + d2), .groups = "drop"),
+            by = "species") %>%
+  mutate(n_lists = replace_na(n_lists, 0L)) %>%
+  arrange(tax_order)
+
+
+# Write the site folder ----------------------------------------------------------------
+
+dir.create(file.path(site_dir, "freq"),   recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(site_dir, "images"), recursive = TRUE, showWarnings = FALSE)
+
+#cells: [index-ordered] [cell_id, xmin, ymin, complete lists v1, complete lists v2]
+write_json(list(size  = cell_size,
+                cells = pmap(select(cell_table, cell_id, xmin, ymin, n1, n2), function(...) unname(list(...)))),
+           file.path(site_dir, "cells.json"), auto_unbox = TRUE, digits = NA)
+
+#one file per species: [cell index, checklists with the species v1, v2], cells with a record only
+walk(split(detections, detections$species), function(d) {
+  write_json(list(c = pmap(select(d, index, d1, d2), function(...) unname(list(...)))),
+             file.path(site_dir, "freq", paste0(slugify(d$species[1]), ".json")), auto_unbox = TRUE)
+})
+
+#species list with photo credit and SoIB details, in taxonomic order
+write_json(pmap(species_table, function(species, scientific, slug, credit, soib_sheet, details,
+                                        image, n_lists, ...) {
+             list(name = species, sci = scientific, slug = slug, image = image, credit = credit,
+                  n = n_lists, soib_sheet = soib_sheet, soib = details %||% NULL)
+           }),
+           file.path(site_dir, "species.json"), auto_unbox = TRUE, null = "null", na = "null")
+
+#photos of the species in the page only
+invisible(file.copy(species_table$image_source[species_table$has_image],
+                    file.path(site_dir, species_table$image[species_table$has_image]), overwrite = TRUE))
+
+#period labels for the page
+period_label <- function(ebd) {
+  years <- range(lubridate::year(ebd$OBSERVATION.DATE), na.rm = TRUE)
+  if (years[1] == years[2]) as.character(years[1]) else paste0(years[1], "\u2013", years[2])
+}
+labels <- list(v1 = period_label(ebd_v1), v2 = period_label(ebd_v2), season = str_to_title(season))
+
+
+# HTML ---------------------------------------------------------------------------------
+
+html_template <- r"---(<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KBA Kerala Atlas</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  :root {
+    --bg: #ffffff; --panel: #f7f7f5; --text: #1f1f1f; --muted: #666666; --line: #dddddd;
+    --accent: #1b64be; --hover: #eaf2fc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #191919; --panel: #222222; --text: #eeeeee; --muted: #a8a8a8; --line: #3a3a3a;
+      --accent: #84b9f3; --hover: #24334a;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #191919; --panel: #222222; --text: #eeeeee; --muted: #a8a8a8; --line: #3a3a3a;
+    --accent: #84b9f3; --hover: #24334a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+               font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .app { display: flex; height: 100vh; }
+  .map-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  header { padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 17px; }
+  header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  #map { flex: 1; background: #f0f0ee; }
+  aside { width: 380px; border-left: 1px solid var(--line); background: var(--panel);
+          display: flex; flex-direction: column; min-height: 0; }
+  .search { padding: 12px 16px 8px; }
+  .search input { width: 100%; padding: 8px 10px; font: inherit; color: var(--text);
+                  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  #list { list-style: none; margin: 0; padding: 0 8px; height: 180px; overflow-y: auto;
+          border-bottom: 1px solid var(--line); }
+  #list li { padding: 5px 8px; border-radius: 4px; cursor: pointer; }
+  #list li:hover { background: var(--hover); }
+  #list li.active { background: var(--accent); color: var(--bg); }
+  #list li.empty { color: var(--muted); cursor: default; }
+  .card { flex: 1; overflow-y: auto; padding: 16px; }
+  .photo { width: 100%; aspect-ratio: 3 / 2; border-radius: 6px; background: var(--line);
+           object-fit: cover; display: block; }
+  .no-photo { display: flex; align-items: center; justify-content: center; color: var(--muted); }
+  .credit { font-size: 12px; color: var(--muted); margin: 4px 0 12px; }
+  .card h2 { margin: 0; font-size: 20px; }
+  .sci { margin: 2px 0 14px; font-style: italic; color: var(--muted); }
+  table.soib { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.soib th { text-align: left; font-weight: normal; color: var(--muted); padding: 5px 8px 5px 0;
+                  width: 45%; vertical-align: top; }
+  table.soib td { padding: 5px 0; }
+  table.soib tr + tr { border-top: 1px solid var(--line); }
+  .source { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .legend { background: rgba(255,255,255,0.94); color: #1f1f1f; padding: 8px 10px; border-radius: 6px;
+            font-size: 12px; line-height: 1.5; box-shadow: 0 1px 4px rgba(0,0,0,0.2); }
+  .legend b { display: block; margin-bottom: 4px; }
+  .legend i { display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px;
+              border: 1px solid #9a9a9a; }
+  .leaflet-tooltip { font-size: 12px; line-height: 1.45; }
+  @media (max-width: 760px) {
+    .app { flex-direction: column; height: auto; }
+    .map-wrap { height: 70vh; }
+    aside { width: 100%; border-left: 0; border-top: 1px solid var(--line); }
+    header { padding: 10px 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="map-wrap">
+    <header>
+      <h1 id="title">Change in reporting frequency</h1>
+      <p id="subtitle"></p>
+    </header>
+    <div id="map"></div>
+  </div>
+  <aside>
+    <div class="search"><input id="search" type="search" placeholder="Search species" autocomplete="off"></div>
+    <ul id="list"></ul>
+    <div class="card" id="card"></div>
+  </aside>
+</div>
+<script>
+const BASE = "__BASE_URL__";
+const LABELS = __LABELS__;
+
+// change in percentage points (v2 - v1); decreases red, increases blue, little change grey
+const BINS = [
+  { max: -50,      color: "#b8292a", label: "\u221250% or more" },
+  { max: -25,      color: "#ec4647", label: "\u221225% to \u221250%" },
+  { max: -10,      color: "#f4a3a3", label: "\u221210% to \u221225%" },
+  { max:  10,      color: "#d9d9d9", label: "Little change (\u00b110%)" },
+  { max:  25,      color: "#9dc8f7", label: "+10% to +25%" },
+  { max:  50,      color: "#338ced", label: "+25% to +50%" },
+  { max: Infinity, color: "#1757ac", label: "+50% or more" }
+];
+const NOT_RECORDED = "#ffffff";
+const binFor = d => BINS.find(b => d <= b.max) || BINS[BINS.length - 1];
+
+document.getElementById("subtitle").textContent =
+  `${LABELS.season} season, v1 (${LABELS.v1}) to v2 (${LABELS.v2}). Cells with checklists in both versions.`;
+
+const map = L.map("map", { zoomSnap: 0.25 });
+L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 16, attribution: "Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"
+}).addTo(map);
+
+const legend = L.control({ position: "bottomleft" });
+legend.onAdd = () => {
+  const div = L.DomUtil.create("div", "legend");
+  div.innerHTML = "<b>Change in reporting frequency</b>" +
+    BINS.slice().reverse().map(b => `<i style="background:${b.color}"></i>${b.label}`).join("<br>") +
+    `<br><i style="background:${NOT_RECORDED}"></i>Not recorded in either`;
+  return div;
+};
+legend.addTo(map);
+
+let cells = [], rects = [], species = [], current = null;
+const freqCache = {};
+const pct = x => `${Math.round(x)}%`;
+const signed = x => (x > 0 ? "+" : x < 0 ? "\u2212" : "\u00b1") + `${Math.abs(Math.round(x))}%`;
+
+function drawCells(size) {
+  rects = cells.map(([id, x, y]) =>
+    L.rectangle([[y, x], [y + size, x + size]], {
+      weight: 0.5, color: "#8a8a8a", fillColor: NOT_RECORDED, fillOpacity: 0.85
+    }).addTo(map));
+  const b = L.latLngBounds(cells.map(([id, x, y]) => [y, x]));
+  map.fitBounds(b.pad(0.05));
+}
+
+function colourCells(freq) {
+  const byIndex = new Map(freq.c.map(([i, d1, d2]) => [i, [d1, d2]]));
+  cells.forEach(([id, x, y, n1, n2], i) => {
+    const hit = byIndex.get(i);
+    let fill = NOT_RECORDED, tip;
+    if (hit) {
+      const f1 = 100 * hit[0] / n1, f2 = 100 * hit[1] / n2, d = f2 - f1;
+      fill = binFor(d).color;
+      tip = `<b>${signed(d)}</b> change<br>v1: ${pct(f1)} of ${n1} lists<br>v2: ${pct(f2)} of ${n2} lists`;
+    } else {
+      tip = `Not recorded<br>v1: ${n1} lists, v2: ${n2} lists`;
+    }
+    rects[i].setStyle({ fillColor: fill });
+    rects[i].unbindTooltip().bindTooltip(`${tip}<br><span style="color:#777">Cell ${id}</span>`, { sticky: true });
+  });
+}
+
+function el(tag, props = {}, text) {
+  const e = Object.assign(document.createElement(tag), props);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function showCard(sp) {
+  const card = document.getElementById("card");
+  card.replaceChildren();
+  if (sp.image) {
+    card.append(el("img", { className: "photo", src: BASE + sp.image, alt: sp.name, loading: "lazy" }));
+    card.append(el("div", { className: "credit" }, sp.credit ? `Photo: ${sp.credit}` : ""));
+  } else {
+    card.append(el("div", { className: "photo no-photo" }, "No photo"));
+    card.append(el("div", { className: "credit" }, ""));
+  }
+  card.append(el("h2", {}, sp.name));
+  card.append(el("div", { className: "sci" }, sp.sci));
+  if (sp.soib) {
+    const table = el("table", { className: "soib" });
+    Object.entries(sp.soib).forEach(([k, v]) => {
+      const tr = el("tr");
+      tr.append(el("th", {}, k), el("td", {}, v));
+      table.append(tr);
+    });
+    card.append(table);
+    card.append(el("div", { className: "source" },
+      `State of India's Birds 2023 (${sp.soib_sheet === "Kerala" ? "Kerala" : "India, not assessed for Kerala"})`));
+  } else {
+    card.append(el("div", { className: "source" }, "Not in State of India's Birds 2023"));
+  }
+}
+
+async function selectSpecies(sp) {
+  current = sp;
+  renderList();
+  showCard(sp);
+  document.getElementById("title").textContent = `Change in reporting frequency: ${sp.name}`;
+  if (!freqCache[sp.slug]) {
+    const r = await fetch(`${BASE}freq/${sp.slug}.json`);
+    freqCache[sp.slug] = r.ok ? await r.json() : { c: [] };
+  }
+  if (current === sp) colourCells(freqCache[sp.slug]);
+}
+
+function renderList() {
+  const q = document.getElementById("search").value.trim().toLowerCase();
+  const list = document.getElementById("list");
+  const shown = species.filter(s => !q || s.name.toLowerCase().includes(q) || s.sci.toLowerCase().includes(q));
+  list.replaceChildren(...shown.map(s => {
+    const li = el("li", { className: s === current ? "active" : "" }, s.name);
+    li.onclick = () => selectSpecies(s);
+    return li;
+  }));
+  if (!shown.length) list.append(el("li", { className: "empty" }, "No species found"));
+}
+
+document.getElementById("search").addEventListener("input", renderList);
+
+Promise.all([fetch(BASE + "cells.json").then(r => r.json()),
+             fetch(BASE + "species.json").then(r => r.json())])
+  .then(([c, s]) => {
+    cells = c.cells;
+    species = s;
+    drawCells(c.size);
+    const start = species.reduce((a, b) => (b.n > a.n ? b : a));
+    selectSpecies(start);
+    document.querySelector("#list li.active")?.scrollIntoView({ block: "center" });
+  })
+  .catch(err => {
+    document.getElementById("subtitle").textContent = "Could not load the data: " + err.message;
+  });
+</script>
+</body>
+</html>
+)---"
+
+write_page <- function(path, base) {
+  html <- html_template %>%
+    str_replace(fixed("__BASE_URL__"), base) %>%
+    str_replace(fixed("__LABELS__"), as.character(toJSON(labels, auto_unbox = TRUE)))
+  writeLines(html, path, useBytes = TRUE)
+}
+
+dir.create(dirname(out_html), recursive = TRUE, showWarnings = FALSE)
+write_page(out_html, base_url)                         # the page to share, loads from GitHub
+write_page(file.path(site_dir, "index.html"), "./")    # loads from its own folder
+
+writeLines(c(paste0("# ", repo_name),
+             "",
+             paste0("Data for the KBA Kerala atlas: change in reporting frequency of bird species ",
+                    "between wet season v1 (", labels$v1, ") and v2 (", labels$v2, "), by KBA cell."),
+             "",
+             "- `cells.json`: cells with checklists in both versions: [cell id, west, south, complete lists v1, v2]",
+             "- `species.json`: species recorded in both versions, with photo credit and State of India's Birds 2023 details",
+             "- `freq/<species>.json`: per cell [cell index, checklists with the species v1, v2]",
+             "- `images/`: species photos",
+             "",
+             "Generated by kba-atlas.R."),
+           file.path(site_dir, "README.md"))
+
+message("Wrote ", out_html, " (", round(file.size(out_html) / 1024), " KB) and ", site_dir, "/ (",
+        round(sum(file.size(list.files(site_dir, recursive = TRUE, full.names = TRUE))) / 1024^2, 1), " MB)")

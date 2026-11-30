@@ -1,0 +1,15 @@
+# raw eBird data (eBird terms do not allow redistribution)
+data/*.rds
+*.RData
+
+# local copies of the district Google Sheets and outputs copied from them (volunteer names)
+data/sheets/
+output/compare_*/
+
+# session files
+.Rhistory
+.Rproj.user/
+claude.txt
+
+# private settings (email, sheet IDs)
+private-kba.R
