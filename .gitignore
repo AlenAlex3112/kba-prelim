@@ -13,3 +13,6 @@ claude.txt
 
 # private settings (email, sheet IDs)
 private-kba.R
+
+# local eBird export used for checklists missing from ebd (raw eBird data)
+data/extra*ebd*.txt
