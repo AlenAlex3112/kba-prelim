@@ -19,3 +19,9 @@ data/extra*ebd*.txt
 
 # local effort comparison workbook (kba-effort.R)
 output/effort_by_cell_*.xlsx
+
+# local species accumulation workbook (kba-accumulation.R)
+output/species_accumulation_*.xlsx
+
+# local list length workbook (kba-list-length.R)
+output/list_length_*.xlsx

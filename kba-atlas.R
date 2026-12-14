@@ -10,9 +10,9 @@ library(jsonlite)
 #
 # Reporting frequency = share of complete checklists in a cell that recorded the species.
 # Change = v2 frequency - v1 frequency, shown as +/- % (percentage points).
-# Two views, switchable in the page, each written to its own folder in site_dir:
-#   complete - cells with at least as many complete checklists in v2 as in v1
-#   partial  - all cells with checklists in both versions (v2 may still be incompletely sampled)
+# Cells shown: those with at least as many complete checklists in v2 as in v1 (complete coverage).
+# The partial-coverage view (all cells with checklists in both versions, switchable in the page)
+# is commented out below and in the HTML; uncomment the lines marked "partial" to bring it back.
 # Only species recorded in both versions.
 #
 # The page itself is small: the cell grid, the frequencies, the species details and the photos
@@ -95,8 +95,9 @@ cell_effort <- inner_join(count(lists_v1, cell_id, name = "n1"),
 #  complete: cells with at least as many checklists in v2 as in v1 (v2 sampling complete)
 #  partial:  all cells with checklists in both versions, including cells where v2 has fewer
 #            checklists than v1 (still being sampled; the page draws these with a dashed outline)
-coverage_cells <- list(complete = cell_effort$cell_id[cell_effort$n2 >= cell_effort$n1],
-                       partial  = cell_effort$cell_id)
+coverage_cells <- list(complete = cell_effort$cell_id[cell_effort$n2 >= cell_effort$n1]#,
+                       # partial  = cell_effort$cell_id
+                       )
 
 #species recorded in both versions
 common_species <- intersect(rec_v1$species, rec_v2$species)
@@ -217,11 +218,37 @@ species_table <- species_table %>%
   mutate(n_lists = replace_na(n_lists, 0L)) %>%
   arrange(tax_order)
 
+#state-wide change per species and view: the per-cell change (v2 - v1 reporting frequency, in
+#percentage points) averaged over the cells of the view where the species was recorded in
+#either version (cells without a record in both are left out, they would only pull it to 0)
+state_change <- imap_dfr(coverage_cells, function(cell_ids, view) {
+  detections %>%
+    filter(cell_id %in% cell_ids) %>%
+    inner_join(cell_effort, by = "cell_id") %>%
+    mutate(change = 100 * (d2 / n2 - d1 / n1)) %>%
+    group_by(species) %>%
+    summarise(change = round(mean(change), 1), cells = n(), .groups = "drop") %>%
+    mutate(view = view)
+})
+
+species_table <- species_table %>%
+  left_join(state_change %>%
+              group_by(species) %>%
+              summarise(state = list(setNames(map2(change, cells, ~ list(change = .x, cells = .y)), view)),
+                        .groups = "drop"),
+            by = "species")
+
+message("State-wide change (complete cells): ",
+        state_change %>% filter(view == "complete") %>%
+          summarise(up = sum(change > 0), down = sum(change < 0)) %>%
+          glue::glue_data("{up} species up, {down} down"))
+
 
 # Write the site folder ----------------------------------------------------------------
 
 #no stale files from an earlier run (freq/ and cells.json were used before the two views)
-unlink(file.path(site_dir, c("freq", "cells.json", names(coverage_cells))), recursive = TRUE)
+#(partial/ is removed too while the partial view is switched off)
+unlink(file.path(site_dir, c("freq", "cells.json", "partial", names(coverage_cells))), recursive = TRUE)
 dir.create(file.path(site_dir, "images"), recursive = TRUE, showWarnings = FALSE)
 
 #per view, in site_dir/<view>/:
@@ -251,9 +278,10 @@ iwalk(coverage_cells, ~ write_coverage(.y, .x))
 
 #species list with photo credit and SoIB details, in taxonomic order
 write_json(pmap(species_table, function(species, scientific, slug, credit, soib_sheet, details,
-                                        image, n_lists, ...) {
+                                        image, n_lists, state, ...) {
              list(name = species, sci = scientific, slug = slug, image = image, credit = credit,
-                  n = n_lists, soib_sheet = soib_sheet, soib = details %||% NULL)
+                  n = n_lists, soib_sheet = soib_sheet, soib = details %||% NULL,
+                  state = state %||% NULL)
            }),
            file.path(site_dir, "species.json"), auto_unbox = TRUE, null = "null", na = "null")
 
@@ -302,6 +330,7 @@ html_template <- r"---(<!doctype html>
   header { padding: 10px 16px; border-bottom: 1px solid var(--line); }
   header h1 { margin: 0; font-size: 17px; }
   header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  /* partial coverage switch (off)
   .coverage { display: inline-flex; margin-top: 8px; border: 1px solid var(--line); border-radius: 6px;
               overflow: hidden; }
   .coverage button { font: inherit; font-size: 13px; padding: 5px 12px; background: var(--bg);
@@ -309,6 +338,7 @@ html_template <- r"---(<!doctype html>
   .coverage button + button { border-left: 1px solid var(--line); }
   .coverage button:hover { background: var(--hover); }
   .coverage button[aria-pressed="true"] { background: var(--accent); color: var(--bg); }
+  */
   #map { flex: 1; background: #f0f0ee; }
   aside { width: 380px; border-left: 1px solid var(--line); background: var(--panel);
           display: flex; flex-direction: column; min-height: 0; }
@@ -341,8 +371,24 @@ html_template <- r"---(<!doctype html>
               border: 1px solid #9a9a9a; }
   .legend-toggle { display: none; font: inherit; font-weight: 600; color: #1f1f1f; background: none;
                    border: 0; padding: 2px 0; cursor: pointer; }
+  .state { background: rgba(255,255,255,0.95); color: #1f1f1f; padding: 8px 12px; border-radius: 8px;
+           box-shadow: 0 1px 6px rgba(0,0,0,0.25); text-align: center; min-width: 150px; }
+  .state .state-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #555; }
+  .state .state-value { display: inline-block; margin: 4px 0 2px; padding: 2px 12px; border-radius: 6px;
+                        font-size: 26px; font-weight: 700; line-height: 1.25; }
+  .state .state-note { font-size: 11px; color: #555; }
+  .card .state-card { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; padding: 10px 12px;
+                      border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+  .card .state-card .state-value { font-size: 24px; font-weight: 700; padding: 2px 10px; border-radius: 6px;
+                                   white-space: nowrap; }
+  .card .state-card .state-text { font-size: 12px; color: var(--muted); line-height: 1.35; }
+  .card .state-card .state-text b { color: var(--text); font-size: 13px; }
   .leaflet-tooltip, .leaflet-popup-content { font-size: 12px; line-height: 1.45; }
   .leaflet-popup-content { margin: 10px 14px; }
+  /* Kerala average as a strip above the map, used on phones instead of the box on the map */
+  .state-bar { display: none; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  button, #list li, .leaflet-control a { touch-action: manipulation; }   /* no double-tap zoom delay */
 
   /* tablets: narrower species panel */
   @media (max-width: 1024px) { aside { width: 320px; } }
@@ -355,8 +401,10 @@ html_template <- r"---(<!doctype html>
     header { order: 1; padding: 10px 16px 8px; border-bottom: 0; }
     header h1 { font-size: 16px; }
     header p { font-size: 12px; }
+    /* partial coverage switch (off)
     .coverage { display: flex; }
     .coverage button { flex: 1; padding: 8px 6px; }
+    */
     .search { order: 2; position: sticky; top: 0; z-index: 1001; background: var(--panel);
               padding: 8px 16px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
     .search input { font-size: 16px; padding: 10px 12px; }   /* 16px stops iOS zooming in */
@@ -364,8 +412,18 @@ html_template <- r"---(<!doctype html>
             position: sticky; top: 61px; z-index: 1001; box-shadow: 0 4px 8px rgba(0,0,0,0.15); }
     .app.picking #list { display: block; }
     #list li { padding: 11px 8px; }
-    #map { order: 4; flex: none; height: 62vh; height: 62svh; min-height: 320px; }
-    .card { order: 5; flex: none; overflow: visible; background: var(--panel);
+    .state-bar { order: 4; display: flex; align-items: center; gap: 10px; padding: 8px 16px;
+                 background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px;
+                 color: var(--muted); line-height: 1.3; }
+    .state-bar b { color: var(--text); font-size: 13px; }
+    .state-bar .state-value { font-size: 20px; font-weight: 700; padding: 1px 10px; border-radius: 6px;
+                              white-space: nowrap; }
+    .leaflet-control.state { display: none; }          /* the strip above the map shows it */
+    #map { order: 5; flex: none; height: 62vh; height: 62svh; min-height: 320px; }
+    .leaflet-touch .leaflet-bar a { width: 36px; height: 36px; line-height: 36px; font-size: 20px; }
+    .leaflet-popup-content { margin: 10px 12px; font-size: 13px; }
+    .leaflet-control-attribution { font-size: 9px; }   /* one line, clear of the legend button */
+    .card { order: 6; flex: none; overflow: visible; background: var(--panel);
             border-top: 1px solid var(--line); padding: 16px 16px 24px; }
     .card h2 { font-size: 18px; }
     .legend { font-size: 11px; padding: 6px 8px; }
@@ -373,6 +431,12 @@ html_template <- r"---(<!doctype html>
     .legend b { display: none; }
     .legend .legend-body { display: none; margin-top: 4px; }
     .legend.open .legend-body { display: block; }
+  }
+
+  /* phones on their side: drop the subtitle and give the map most of the screen */
+  @media (max-width: 760px) and (max-height: 500px) {
+    header p { display: none; }
+    #map { height: 85vh; height: 85svh; min-height: 240px; }
   }
 </style>
 </head>
@@ -382,11 +446,14 @@ html_template <- r"---(<!doctype html>
     <header>
       <h1 id="title">Change in reporting frequency</h1>
       <p id="subtitle"></p>
+      <!-- partial coverage switch (off)
       <div class="coverage" role="group" aria-label="Cells shown">
         <button type="button" data-view="complete" aria-pressed="true">Complete coverage</button>
         <button type="button" data-view="partial" aria-pressed="false">Partial coverage</button>
       </div>
+      -->
     </header>
+    <div class="state-bar" id="state-bar"></div>
     <div id="map"></div>
   </div>
   <aside>
@@ -414,14 +481,14 @@ const binFor = d => BINS.find(b => d <= b.max) || BINS[BINS.length - 1];
 
 // two views, each with its own files in BASE/<view>/: cells.json and freq/<species>.json
 const VIEWS = {
-  complete: n => `${n} cells where v2 has at least as many checklists as v1.`,
-  partial:  n => `${n} cells surveyed in both versions; dashed cells have fewer v2 checklists than v1 (still being sampled).`
+  complete: n => `${n} cells where v2 has at least as many checklists as v1.`
+  // partial:  n => `${n} cells surveyed in both versions; dashed cells have fewer v2 checklists than v1 (still being sampled).`
 };
 const partialCell = (n1, n2) => n2 < n1;
 
 const map = L.map("map", { zoomSnap: 0.25 });
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
-  maxZoom: 16, attribution: "Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"
+  maxZoom: 16, attribution: "&copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"
 }).addTo(map);
 
 const isPhone = () => window.matchMedia("(max-width: 760px)").matches;
@@ -436,7 +503,8 @@ legend.onAdd = () => {
     '<div class="legend-body">' +
     BINS.slice().reverse().map(b => `<i style="background:${b.color}"></i>${b.label}`).join("<br>") +
     `<br><i style="background:${NOT_RECORDED}"></i>Not recorded in either` +
-    '<span class="legend-partial"><br><i style="background:#fff;border:1.5px dashed #555"></i>v2 still being sampled</span></div>';
+    // partial: '<span class="legend-partial"><br><i style="background:#fff;border:1.5px dashed #555"></i>v2 still being sampled</span>' +
+    "</div>";
   const toggle = div.querySelector(".legend-toggle");
   toggle.onclick = () => {
     const open = div.classList.toggle("open");
@@ -448,12 +516,42 @@ legend.onAdd = () => {
 };
 legend.addTo(map);
 
-let view = location.hash === "#partial" ? "partial" : "complete";
+// state-wide change of the species shown, on the map
+const stateBox = L.control({ position: "topright" });
+stateBox.onAdd = () => {
+  const div = L.DomUtil.create("div", "state");
+  L.DomEvent.disableClickPropagation(div);
+  return div;
+};
+stateBox.addTo(map);
+
+// the bin colour as a badge, with text that stays readable on it
+const darkBins = ["#b8292a", "#ec4647", "#338ced", "#1757ac"];
+function badgeStyle(d) {
+  const c = binFor(d).color;
+  return `background:${c};color:${darkBins.includes(c) ? "#ffffff" : "#1f1f1f"}`;
+}
+function stateFor(sp) { return sp.state && sp.state[view]; }
+
+function showState(sp) {
+  const st = stateFor(sp), box = stateBox.getContainer();
+  box.innerHTML = st
+    ? `<div class="state-label">Kerala average change</div>` +
+      `<div class="state-value" style="${badgeStyle(st.change)}">${signed(st.change)}</div>` +
+      `<div class="state-note">mean over ${st.cells} cell${st.cells === 1 ? "" : "s"} with records</div>`
+    : `<div class="state-label">Kerala average change</div><div class="state-note">No records in these cells yet</div>`;
+  document.getElementById("state-bar").innerHTML = st
+    ? `<span class="state-value" style="${badgeStyle(st.change)}">${signed(st.change)}</span>` +
+      `<span><b>Kerala average change</b><br>mean over ${st.cells} cell${st.cells === 1 ? "" : "s"} with records</span>`
+    : `<span><b>Kerala average change</b><br>No records in these cells yet</span>`;
+}
+
+let view = "complete";   // partial: location.hash === "#partial" ? "partial" : "complete";
 let cells = [], rects = [], species = [], current = null, fitted = false;
 const cellLayer = L.layerGroup().addTo(map);
 const viewCache = {}, freqCache = {};
 const pct = x => `${Math.round(x)}%`;
-const signed = x => (x > 0 ? "+" : x < 0 ? "\u2212" : "\u00b1") + `${Math.abs(Math.round(x))}%`;
+const signed = x => { const r = Math.round(x); return (r > 0 ? "+" : r < 0 ? "\u2212" : "\u00b1") + `${Math.abs(r)}%`; };
 
 function drawCells(size) {
   cellLayer.clearLayers();
@@ -465,7 +563,8 @@ function drawCells(size) {
     }).addTo(cellLayer);
   });
   if (!fitted) {
-    map.fitBounds(L.latLngBounds(cells.map(([id, x, y]) => [y, x])).pad(0.05));
+    const bounds = L.latLngBounds(cells.flatMap(([id, x, y]) => [[y, x], [y + size, x + size]]));
+    map.fitBounds(bounds, { padding: isPhone() ? [8, 8] : [24, 24] });
     fitted = true;
   }
 }
@@ -478,17 +577,20 @@ async function loadView(v) {
   drawCells(viewCache[v].size);
   document.getElementById("subtitle").textContent =
     `${LABELS.season} season, v1 (${LABELS.v1}) to v2 (${LABELS.v2}). ${VIEWS[v](cells.length)}`;
+  /* partial coverage switch (off)
   document.querySelectorAll(".coverage button").forEach(b =>
     b.setAttribute("aria-pressed", b.dataset.view === v));
   document.querySelector(".legend-partial").style.display = v === "partial" ? "" : "none";
   try { history.replaceState(null, "", v === "partial" ? "#partial" : location.pathname + location.search); }
-  catch (e) { /* some browsers refuse this for pages opened from disk */ }
+  catch (e) { } // some browsers refuse this for pages opened from disk
+  */
   map.closePopup();
-  if (current) await colourSpecies(current);
+  if (current) { showCard(current); showState(current); await colourSpecies(current); }
 }
 
-document.querySelectorAll(".coverage button").forEach(b =>
-  b.addEventListener("click", () => { if (b.dataset.view !== view) loadView(b.dataset.view); }));
+// partial coverage switch (off)
+// document.querySelectorAll(".coverage button").forEach(b =>
+//   b.addEventListener("click", () => { if (b.dataset.view !== view) loadView(b.dataset.view); }));
 
 function colourCells(freq) {
   const byIndex = new Map(freq.c.map(([i, d1, d2]) => [i, [d1, d2]]));
@@ -528,6 +630,19 @@ function showCard(sp) {
   }
   card.append(el("h2", {}, sp.name));
   card.append(el("div", { className: "sci" }, sp.sci));
+  const st = stateFor(sp), box = el("div", { className: "state-card" });
+  if (st) {
+    const value = el("span", { className: "state-value" }, signed(st.change));
+    value.style.cssText = badgeStyle(st.change);
+    const text = el("div", { className: "state-text" });
+    text.append(el("b", {}, "Kerala average change"), el("br"),
+      document.createTextNode(`Change in reporting frequency (v2 \u2212 v1) averaged over the ${st.cells} ` +
+        `cell${st.cells === 1 ? "" : "s"} where it was recorded in either version`));
+    box.append(value, text);
+  } else {
+    box.append(el("div", { className: "state-text" }, "No records yet in the cells shown, so no Kerala average."));
+  }
+  card.append(box);
   if (sp.soib) {
     const table = el("table", { className: "soib" });
     Object.entries(sp.soib).forEach(([k, v]) => {
@@ -570,6 +685,7 @@ async function selectSpecies(sp) {
   current = sp;
   renderList();
   showCard(sp);
+  showState(sp);
   search.placeholder = `Search species (showing ${sp.name})`;
   document.getElementById("title").textContent = `Change in reporting frequency: ${sp.name}`;
   await colourSpecies(sp);
