@@ -25,3 +25,6 @@ output/species_accumulation_*.xlsx
 
 # local list length workbook (kba-list-length.R)
 output/list_length_*.xlsx
+
+# Excel lock files
+~$*

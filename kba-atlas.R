@@ -34,6 +34,7 @@ out_html    <- file.path("output", paste0("kba_atlas_", season, ".html"))
 ebd_v1_file  <- paste0("data/kba_ebd_", season, "_v1.rds")
 ebd_v2_file  <- paste0("data/kba_ebd_", season, "_v2.rds")
 cells_file   <- "kba-v1/Shapefile/Shapefile/KBA.Cells.shp"
+districts_file <- "data/kerala_districts.geojson"       # 14 Kerala districts, from OpenStreetMap
 image_dir    <- "data/cropped_480x320"                  # <COMMON NAME>.jpg
 credits_file <- "data/image-contributors.xlsx"          # COMMON.NAME, SCIENTIFIC.NAME, contributor
 soib_file    <- "data/SoIB_2023_main_2025.xlsx"         # Kerala sheet, India sheet as fallback
@@ -285,6 +286,22 @@ write_json(pmap(species_table, function(species, scientific, slug, credit, soib_
            }),
            file.path(site_dir, "species.json"), auto_unbox = TRUE, null = "null", na = "null")
 
+#district boundaries for the map, simplified so the file stays small (no names: no labels on the map)
+sf_use_s2(FALSE)
+districts <- read_sf(districts_file) %>%
+  {suppressWarnings(st_simplify(., dTolerance = 0.002, preserveTopology = TRUE))} %>%
+  select(geometry)
+districts_json <- file.path(site_dir, "districts.json")
+unlink(districts_json)
+suppressWarnings(st_write(districts, districts_json, driver = "GeoJSON", quiet = TRUE,
+                          layer_options = c("COORDINATE_PRECISION=4", "RFC7946=YES")))
+
+#the map is locked to Kerala: the districts and every cell, whichever is larger
+kerala_bbox <- st_bbox(districts)
+kerala_bounds <- list(c(min(kerala_bbox[["ymin"]], cell_table_all$ymin), min(kerala_bbox[["xmin"]], cell_table_all$xmin)),
+                      c(max(kerala_bbox[["ymax"]], cell_table_all$ymin + cell_size),
+                        max(kerala_bbox[["xmax"]], cell_table_all$xmin + cell_size)))
+
 #photos of the species in the page only
 invisible(file.copy(species_table$image_source[species_table$has_image],
                     file.path(site_dir, species_table$image[species_table$has_image]), overwrite = TRUE))
@@ -327,7 +344,24 @@ html_template <- r"---(<!doctype html>
                font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   .app { display: flex; height: 100vh; height: 100dvh; }
   .map-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-  header { padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  header { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 12px;
+           align-items: flex-start; }
+  .head-text { flex: 1; min-width: 0; }
+  .about-btn { flex: none; font: inherit; font-size: 13px; padding: 5px 12px; margin-top: 2px; color: var(--text);
+               background: var(--bg); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+  .about-btn:hover { background: var(--hover); }
+  dialog.about { max-width: 560px; width: calc(100% - 32px); max-height: calc(100% - 32px); padding: 20px 22px;
+                 color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+                 box-shadow: 0 8px 30px rgba(0,0,0,0.35); }
+  dialog.about::backdrop { background: rgba(0,0,0,0.45); }
+  dialog.about h2 { margin: 0 0 10px; font-size: 18px; }
+  dialog.about p, dialog.about li { font-size: 13.5px; line-height: 1.5; }
+  dialog.about ul { padding-left: 18px; margin: 8px 0; }
+  .warning { margin: 12px 0; padding: 10px 12px; border-radius: 8px; font-size: 13.5px; line-height: 1.5;
+             background: #fff4d6; color: #5c4200; border: 1px solid #e8c25a; }
+  .warning b { color: #4a3500; }
+  .about-close { display: block; margin: 14px 0 0 auto; font: inherit; padding: 6px 16px; color: var(--bg);
+                 background: var(--accent); border: 0; border-radius: 6px; cursor: pointer; }
   header h1 { margin: 0; font-size: 17px; }
   header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
   /* partial coverage switch (off)
@@ -342,7 +376,13 @@ html_template <- r"---(<!doctype html>
   #map { flex: 1; background: #f0f0ee; }
   aside { width: 380px; border-left: 1px solid var(--line); background: var(--panel);
           display: flex; flex-direction: column; min-height: 0; }
-  .search { padding: 12px 16px 8px; }
+  .search { padding: 12px 16px 8px; display: flex; gap: 6px; }
+  .search input { flex: 1; min-width: 0; }
+  .step { flex: none; width: 36px; font: inherit; font-size: 20px; line-height: 1; color: var(--text);
+          background: var(--bg); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+  .step:hover { background: var(--hover); }
+  .step:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .step-hint { font-size: 11px; color: var(--muted); padding: 0 16px 6px; }
   .search input { width: 100%; padding: 8px 10px; font: inherit; color: var(--text);
                   background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
   #list { list-style: none; margin: 0; padding: 0 8px; height: 180px; overflow-y: auto;
@@ -408,6 +448,8 @@ html_template <- r"---(<!doctype html>
     .search { order: 2; position: sticky; top: 0; z-index: 1001; background: var(--panel);
               padding: 8px 16px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
     .search input { font-size: 16px; padding: 10px 12px; }   /* 16px stops iOS zooming in */
+    .step { width: 44px; font-size: 24px; }
+    .step-hint { display: none; }
     #list { order: 3; display: none; height: auto; max-height: 45vh; background: var(--panel);
             position: sticky; top: 61px; z-index: 1001; box-shadow: 0 4px 8px rgba(0,0,0,0.15); }
     .app.picking #list { display: block; }
@@ -444,8 +486,11 @@ html_template <- r"---(<!doctype html>
 <div class="app">
   <div class="map-wrap">
     <header>
-      <h1 id="title">Change in reporting frequency</h1>
-      <p id="subtitle"></p>
+      <div class="head-text">
+        <h1 id="title">Change in reporting frequency</h1>
+        <p id="subtitle"></p>
+      </div>
+      <button class="about-btn" id="about-btn" type="button" aria-haspopup="dialog">About</button>
       <!-- partial coverage switch (off)
       <div class="coverage" role="group" aria-label="Cells shown">
         <button type="button" data-view="complete" aria-pressed="true">Complete coverage</button>
@@ -457,14 +502,40 @@ html_template <- r"---(<!doctype html>
     <div id="map"></div>
   </div>
   <aside>
-    <div class="search"><input id="search" type="search" placeholder="Search species" autocomplete="off"></div>
+    <div class="search">
+      <button class="step" id="prev" type="button" aria-label="Previous species" title="Previous species (←)">&lsaquo;</button>
+      <input id="search" type="search" placeholder="Search species" autocomplete="off">
+      <button class="step" id="next" type="button" aria-label="Next species" title="Next species (→)">&rsaquo;</button>
+    </div>
+    <div class="step-hint">&lsaquo; &rsaquo; or the arrow keys go to the previous or next species</div>
     <ul id="list"></ul>
     <div class="card" id="card"></div>
   </aside>
 </div>
+<dialog class="about" id="about" aria-labelledby="about-title">
+  <h2 id="about-title">About this map</h2>
+  <div class="warning" role="note">
+    <b>Preliminary analysis.</b> The time difference between the two sampling efforts
+    (v1: <span class="lbl-v1"></span>, v2: <span class="lbl-v2"></span>) is not accounted for in this
+    preliminary analysis, and the trends might change in future versions of this summary.
+  </div>
+  <p>The map shows how often each species was reported in each Kerala Bird Atlas cell in the
+     <span class="lbl-season"></span> season, comparing the first atlas (v1) with the current survey (v2).</p>
+  <ul>
+    <li><b>Reporting frequency</b>: the share of complete checklists in a cell that recorded the species.</li>
+    <li><b>Change</b>: v2 reporting frequency minus v1, in percentage points.</li>
+    <li><b>Cells shown</b>: only cells where v2 has at least as many complete checklists as v1. Cells still being sampled are left out.</li>
+    <li><b>Kerala average change</b>: the change averaged over the cells where the species was recorded in either version.</li>
+    <li>Species appear once they have records in the cells shown; the list will grow as v2 data comes in.</li>
+  </ul>
+  <p style="color:var(--muted);font-size:12px">Data: eBird checklists from the Kerala Bird Atlas. Species status: State of India's Birds 2023.
+     District boundaries: &copy; OpenStreetMap contributors.</p>
+  <button class="about-close" type="button">Close</button>
+</dialog>
 <script>
 const BASE = "__BASE_URL__";
 const LABELS = __LABELS__;
+const KERALA = L.latLngBounds(__KERALA_BOUNDS__);   // [[south, west], [north, east]]
 
 // change in percentage points (v2 - v1); decreases red, increases blue, little change grey
 const BINS = [
@@ -486,12 +557,30 @@ const VIEWS = {
 };
 const partialCell = (n1, n2) => n2 < n1;
 
-const map = L.map("map", { zoomSnap: 0.25 });
+const isPhone = () => window.matchMedia("(max-width: 760px)").matches;
+
+// locked to Kerala: no zooming out past the whole state, no panning away from it
+const map = L.map("map", { zoomSnap: 0.25, maxBounds: KERALA.pad(0.04), maxBoundsViscosity: 1.0 });
+const fitPadding = () => (isPhone() ? [8, 8] : [20, 20]);
+function lockToKerala() {
+  map.setMinZoom(map.getBoundsZoom(KERALA, false, L.point(fitPadding()).multiplyBy(2)));
+}
+map.fitBounds(KERALA, { padding: fitPadding() });
+lockToKerala();
+map.on("resize", lockToKerala);   // window resized or phone rotated
+
+// district boundaries, drawn above the cells and not clickable
+map.createPane("districts");
+map.getPane("districts").style.zIndex = 450;
+map.getPane("districts").style.pointerEvents = "none";
 L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
   maxZoom: 16, attribution: "&copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors"
 }).addTo(map);
+fetch(BASE + "districts.json").then(r => r.json()).then(g =>
+  L.geoJSON(g, { pane: "districts", interactive: false,
+                 style: { color: "#3d3d3d", weight: 1.3, opacity: 0.8, fill: false } }).addTo(map))
+  .catch(() => {});   // the map works without them
 
-const isPhone = () => window.matchMedia("(max-width: 760px)").matches;
 const noHover = window.matchMedia("(hover: none)").matches;   // touch screens: tap a cell for details
 
 // legend; on phones it folds into a "Legend" button
@@ -547,7 +636,7 @@ function showState(sp) {
 }
 
 let view = "complete";   // partial: location.hash === "#partial" ? "partial" : "complete";
-let cells = [], rects = [], species = [], current = null, fitted = false;
+let cells = [], rects = [], species = [], current = null;
 const cellLayer = L.layerGroup().addTo(map);
 const viewCache = {}, freqCache = {};
 const pct = x => `${Math.round(x)}%`;
@@ -562,11 +651,6 @@ function drawCells(size) {
       fillColor: NOT_RECORDED, fillOpacity: 0.85
     }).addTo(cellLayer);
   });
-  if (!fitted) {
-    const bounds = L.latLngBounds(cells.flatMap(([id, x, y]) => [[y, x], [y + size, x + size]]));
-    map.fitBounds(bounds, { padding: isPhone() ? [8, 8] : [24, 24] });
-    fitted = true;
-  }
 }
 
 // switches between complete and partial coverage, keeping the species and the map position
@@ -658,6 +742,15 @@ function showCard(sp) {
   }
 }
 
+// About panel (a <dialog>: Esc or the Close button shuts it, as does a tap outside it)
+const about = document.getElementById("about");
+document.querySelectorAll(".lbl-v1").forEach(e => e.textContent = LABELS.v1);
+document.querySelectorAll(".lbl-v2").forEach(e => e.textContent = LABELS.v2);
+document.querySelectorAll(".lbl-season").forEach(e => e.textContent = LABELS.season.toLowerCase());
+document.getElementById("about-btn").addEventListener("click", () => about.showModal());
+about.querySelector(".about-close").addEventListener("click", () => about.close());
+about.addEventListener("click", e => { if (e.target === about) about.close(); });
+
 const app = document.querySelector(".app");
 const search = document.getElementById("search");
 const list = document.getElementById("list");
@@ -667,6 +760,36 @@ function scrollListToActive() {
   const li = list.querySelector("li.active");
   if (li) list.scrollTop = li.offsetTop - list.clientHeight / 2 + li.offsetHeight / 2;
 }
+
+// previous / next species in the list (taxonomic order), wrapping round at the ends
+function step(by) {
+  if (!species.length) return;
+  const i = species.indexOf(current);
+  const sp = species[((i < 0 ? 0 : i + by) + species.length) % species.length];
+  app.classList.remove("picking");
+  search.value = "";
+  selectSpecies(sp);
+  scrollListToActive();
+}
+document.getElementById("prev").addEventListener("click", () => step(-1));
+document.getElementById("next").addEventListener("click", () => step(1));
+// arrow keys, except while typing in the search box
+document.addEventListener("keydown", e => {
+  if (e.target === search || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
+  if (e.key === "ArrowLeft")  { e.preventDefault(); step(-1); }
+});
+// phones: swipe the species card left or right
+let touchStart = null;
+document.getElementById("card").addEventListener("touchstart", e => {
+  touchStart = e.touches.length === 1 ? [e.touches[0].clientX, e.touches[0].clientY] : null;
+}, { passive: true });
+document.getElementById("card").addEventListener("touchend", e => {
+  if (!touchStart) return;
+  const dx = e.changedTouches[0].clientX - touchStart[0], dy = e.changedTouches[0].clientY - touchStart[1];
+  touchStart = null;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
+}, { passive: true });
 
 // picked from the list: on phones close the list and bring the map into view
 function pickSpecies(sp) {
@@ -686,7 +809,7 @@ async function selectSpecies(sp) {
   renderList();
   showCard(sp);
   showState(sp);
-  search.placeholder = `Search species (showing ${sp.name})`;
+  search.placeholder = "Search species";
   document.getElementById("title").textContent = `Change in reporting frequency: ${sp.name}`;
   await colourSpecies(sp);
 }
@@ -725,7 +848,8 @@ document.addEventListener("click", e => {
 
 Promise.all([loadView(view), fetch(BASE + "species.json").then(r => r.json())])
   .then(([, s]) => {
-    species = s;
+    // only species with records in the cells shown (the rest stay in species.json for when data comes in)
+    species = s.filter(sp => sp.state && sp.state[view]);
     const start = species.reduce((a, b) => (b.n > a.n ? b : a));
     selectSpecies(start);
     scrollListToActive();
@@ -741,7 +865,8 @@ Promise.all([loadView(view), fetch(BASE + "species.json").then(r => r.json())])
 write_page <- function(path, base) {
   html <- html_template %>%
     str_replace(fixed("__BASE_URL__"), base) %>%
-    str_replace(fixed("__LABELS__"), as.character(toJSON(labels, auto_unbox = TRUE)))
+    str_replace(fixed("__LABELS__"), as.character(toJSON(labels, auto_unbox = TRUE))) %>%
+    str_replace(fixed("__KERALA_BOUNDS__"), as.character(toJSON(kerala_bounds, digits = 4)))
   writeLines(html, path, useBytes = TRUE)
 }
 
