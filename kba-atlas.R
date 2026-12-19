@@ -463,8 +463,11 @@ period_label <- function(ebd) {
   years <- range(lubridate::year(ebd$OBSERVATION.DATE), na.rm = TRUE)
   if (years[1] == years[2]) as.character(years[1]) else paste0(years[1], "\u2013", years[2])
 }
+#"last updated" = when this page was built; the data date is when data-source.R last pulled eBird
+ist <- function(t) format(t, "%d %b %Y, %H:%M IST", tz = "Asia/Kolkata")
 labels <- list(v1 = period_label(ebd_v1), v2 = period_label(ebd_v2), season = str_to_title(season),
-               min_cells = min_cells, n_hidden = nrow(hidden), n_dd = sum(!curation$suggested_view))
+               min_cells = min_cells, n_hidden = nrow(hidden), n_dd = sum(!curation$suggested_view),
+               updated = ist(Sys.time()), data_pulled = ist(max(file.mtime(c(ebd_v1_file, ebd_v2_file)))))
 
 
 # HTML ---------------------------------------------------------------------------------
@@ -516,6 +519,10 @@ html_template <- r"---(<!doctype html>
   .about-close { display: block; margin: 14px 0 0 auto; font: inherit; padding: 6px 16px; color: var(--bg);
                  background: var(--accent); border: 0; border-radius: 6px; cursor: pointer; }
   header h1 { margin: 0; font-size: 17px; }
+  .disclaimer { margin: 6px 0 0; padding: 4px 8px; border-radius: 6px; font-size: 12px; line-height: 1.4;
+                background: #fff4d6; color: #5c4200; border: 1px solid #e8c25a; }
+  .disclaimer b { color: #4a3500; }
+  .updated { margin: 4px 0 0; font-size: 11.5px; color: var(--muted); }
   header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
   /* partial coverage switch (off)
   .coverage { display: inline-flex; margin-top: 8px; border: 1px solid var(--line); border-radius: 6px;
@@ -594,6 +601,7 @@ html_template <- r"---(<!doctype html>
     header { order: 1; padding: 10px 16px 8px; border-bottom: 0; }
     header h1 { font-size: 16px; }
     header p { font-size: 12px; }
+    .disclaimer { font-size: 11.5px; }
     /* partial coverage switch (off)
     .coverage { display: flex; }
     .coverage button { flex: 1; padding: 8px 6px; }
@@ -642,6 +650,9 @@ html_template <- r"---(<!doctype html>
       <div class="head-text">
         <h1 id="title">Change in reporting frequency</h1>
         <p id="subtitle"></p>
+        <div class="disclaimer" role="note"><b>Preliminary:</b> the time difference between the two
+          sampling efforts is not accounted for; trends might change in future versions of this summary.</div>
+        <div class="updated">Last updated: <span class="lbl-updated"></span></div>
       </div>
       <button class="about-btn" id="about-btn" type="button" aria-haspopup="dialog">About</button>
       <!-- partial coverage switch (off)
@@ -682,7 +693,8 @@ html_template <- r"---(<!doctype html>
     <li><b>Species left out</b>: <span class="lbl-nhidden"></span> species, mostly data deficient ones
         recorded in fewer than <span class="lbl-min"></span> of the cells shown. They will be added as v2 data comes in.</li>
   </ul>
-  <p style="color:var(--muted);font-size:12px">Data: eBird checklists from the Kerala Bird Atlas. Species status: State of India's Birds 2023.
+  <p style="color:var(--muted);font-size:12px">Last updated: <span class="lbl-updated"></span>
+     (eBird data pulled <span class="lbl-pulled"></span>).<br>Data: eBird checklists from the Kerala Bird Atlas. Species status: State of India's Birds 2023.
      District boundaries: &copy; OpenStreetMap contributors.</p>
   <button class="about-close" type="button">Close</button>
 </dialog>
@@ -903,6 +915,8 @@ document.querySelectorAll(".lbl-v2").forEach(e => e.textContent = LABELS.v2);
 document.querySelectorAll(".lbl-season").forEach(e => e.textContent = LABELS.season.toLowerCase());
 document.querySelectorAll(".lbl-min").forEach(e => e.textContent = LABELS.min_cells);
 document.querySelectorAll(".lbl-nhidden").forEach(e => e.textContent = LABELS.n_hidden);
+document.querySelectorAll(".lbl-updated").forEach(e => e.textContent = LABELS.updated);
+document.querySelectorAll(".lbl-pulled").forEach(e => e.textContent = LABELS.data_pulled);
 document.getElementById("about-btn").addEventListener("click", () => about.showModal());
 about.querySelector(".about-close").addEventListener("click", () => about.close());
 about.addEventListener("click", e => { if (e.target === about) about.close(); });

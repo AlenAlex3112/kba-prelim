@@ -45,6 +45,10 @@
   .about-close { display: block; margin: 14px 0 0 auto; font: inherit; padding: 6px 16px; color: var(--bg);
                  background: var(--accent); border: 0; border-radius: 6px; cursor: pointer; }
   header h1 { margin: 0; font-size: 17px; }
+  .disclaimer { margin: 6px 0 0; padding: 4px 8px; border-radius: 6px; font-size: 12px; line-height: 1.4;
+                background: #fff4d6; color: #5c4200; border: 1px solid #e8c25a; }
+  .disclaimer b { color: #4a3500; }
+  .updated { margin: 4px 0 0; font-size: 11.5px; color: var(--muted); }
   header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
   /* partial coverage switch (off)
   .coverage { display: inline-flex; margin-top: 8px; border: 1px solid var(--line); border-radius: 6px;
@@ -123,6 +127,7 @@
     header { order: 1; padding: 10px 16px 8px; border-bottom: 0; }
     header h1 { font-size: 16px; }
     header p { font-size: 12px; }
+    .disclaimer { font-size: 11.5px; }
     /* partial coverage switch (off)
     .coverage { display: flex; }
     .coverage button { flex: 1; padding: 8px 6px; }
@@ -171,6 +176,9 @@
       <div class="head-text">
         <h1 id="title">Change in reporting frequency</h1>
         <p id="subtitle"></p>
+        <div class="disclaimer" role="note"><b>Preliminary:</b> the time difference between the two
+          sampling efforts is not accounted for; trends might change in future versions of this summary.</div>
+        <div class="updated">Last updated: <span class="lbl-updated"></span></div>
       </div>
       <button class="about-btn" id="about-btn" type="button" aria-haspopup="dialog">About</button>
       <!-- partial coverage switch (off)
@@ -211,13 +219,14 @@
     <li><b>Species left out</b>: <span class="lbl-nhidden"></span> species, mostly data deficient ones
         recorded in fewer than <span class="lbl-min"></span> of the cells shown. They will be added as v2 data comes in.</li>
   </ul>
-  <p style="color:var(--muted);font-size:12px">Data: eBird checklists from the Kerala Bird Atlas. Species status: State of India's Birds 2023.
+  <p style="color:var(--muted);font-size:12px">Last updated: <span class="lbl-updated"></span>
+     (eBird data pulled <span class="lbl-pulled"></span>).<br>Data: eBird checklists from the Kerala Bird Atlas. Species status: State of India's Birds 2023.
      District boundaries: &copy; OpenStreetMap contributors.</p>
   <button class="about-close" type="button">Close</button>
 </dialog>
 <script>
 const BASE = "https://cdn.jsdelivr.net/gh/AlenAlex3112/kba-prelim@main/site/";
-const LABELS = {"v1":"2015–2020","v2":"2026","season":"Wet","min_cells":5,"n_hidden":129,"n_dd":89};
+const LABELS = {"v1":"2015–2020","v2":"2026","season":"Wet","min_cells":5,"n_hidden":129,"n_dd":89,"updated":"19 Dec 2026, 22:16 IST","data_pulled":"19 Dec 2026, 22:16 IST"};
 const KERALA = L.latLngBounds([[8.25,74.8641],[12.796,77.4119]]);   // [[south, west], [north, east]]
 
 // change in percentage points (v2 - v1); decreases red, increases blue, little change grey
@@ -432,6 +441,8 @@ document.querySelectorAll(".lbl-v2").forEach(e => e.textContent = LABELS.v2);
 document.querySelectorAll(".lbl-season").forEach(e => e.textContent = LABELS.season.toLowerCase());
 document.querySelectorAll(".lbl-min").forEach(e => e.textContent = LABELS.min_cells);
 document.querySelectorAll(".lbl-nhidden").forEach(e => e.textContent = LABELS.n_hidden);
+document.querySelectorAll(".lbl-updated").forEach(e => e.textContent = LABELS.updated);
+document.querySelectorAll(".lbl-pulled").forEach(e => e.textContent = LABELS.data_pulled);
 document.getElementById("about-btn").addEventListener("click", () => about.showModal());
 about.querySelector(".about-close").addEventListener("click", () => about.close());
 about.addEventListener("click", e => { if (e.target === about) about.close(); });
