@@ -58,7 +58,8 @@ subcells <- full_join(
 cell_status <- function(n1, n2) {
   case_when(n1 == 0          ~ "v2 only",
             n2 == 0          ~ "v1 only",
-            n2 >= n1         ~ "v2 >= v1 (in atlas)",
+            n2 > n1          ~ "v2 > v1 (in atlas)",
+            n2 == n1         ~ "v2 = v1 (in atlas)",
             TRUE             ~ "v2 < v1 (not in atlas)")
 }
 
@@ -85,7 +86,8 @@ print(count(cells, status))
 
 # Excel ---------------------------------------------------------------------------
 
-status_fill <- c("v2 >= v1 (in atlas)"    = "#C6EFCE",   # green
+status_fill <- c("v2 > v1 (in atlas)"     = "#A9D08E",   # darker green
+                 "v2 = v1 (in atlas)"     = "#C6EFCE",   # green
                  "v2 < v1 (not in atlas)" = "#FFEB9C",   # yellow
                  "v1 only"                = "#FFC7CE",   # red
                  "v2 only"                = "#DDEBF7")   # blue
@@ -102,7 +104,7 @@ notes <- tibble(
               "Subcells of the cell with at least one checklist in v1 / v2",
               "Complete checklists (all species reported) in v1 / v2",
               "lists_v2 - lists_v1",
-              "v2 >= v1: cell used in the atlas; v2 < v1: still being sampled, not in the atlas; v1 only / v2 only: checklists in one version only"))
+              "v2 > v1 / v2 = v1: more / as many checklists in v2, cell used in the atlas; v2 < v1: still being sampled, not in the atlas; v1 only / v2 only: checklists in one version only"))
 
 header_style <- createStyle(textDecoration = "bold", fgFill = "#D9D9D9", border = "bottom")
 

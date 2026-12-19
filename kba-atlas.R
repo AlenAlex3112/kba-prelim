@@ -4,6 +4,7 @@ library(tidyverse)
 library(readxl)
 library(sf)
 library(jsonlite)
+library(openxlsx)
 
 # Builds an HTML map of the change in reporting frequency of each bird species between
 # KBA wet season v1 (2015-2020) and v2 (2026), by KBA cell.
@@ -42,6 +43,12 @@ soib_file    <- "data/SoIB_2023_main_2025.xlsx"         # Kerala sheet, India sh
 #categories counted as a record of the species (subspecies groups and domestic forms already
 #carry the species name in COMMON.NAME); spuh, slash and hybrid records are left out
 species_categories <- c("species", "issf", "domestic", "form")
+
+#species on the page are chosen in curation_file (column `view`, yours to edit); species new to
+#it are suggested for the page only if recorded in at least min_cells complete-coverage cells
+#(in either version), the others are data deficient
+min_cells     <- 5
+curation_file <- file.path("data", paste0("species_curation_", season, ".xlsx"))
 
 #eBird names that differ from SoIB (taxonomy changes after SoIB 2023): eBird name = SoIB English name
 soib_name_fixes <- c("Little Heron" = "Striated Heron")
@@ -245,6 +252,149 @@ message("State-wide change (complete cells): ",
           glue::glue_data("{up} species up, {down} down"))
 
 
+# Species curation ---------------------------------------------------------------------
+
+#One row per species recorded in both versions, with its numbers, its SoIB status and a `view`
+#column that decides whether it is on the page. The file is yours to curate: on every run the
+#numbers are refreshed, but `view` and `notes` are kept as you left them. Species new to the
+#file get `view` = `suggested_view`, which is FALSE for data deficient species (recorded in
+#fewer than min_cells complete-coverage cells).
+
+complete_cells <- coverage_cells$complete
+total_complete <- cell_effort %>% filter(cell_id %in% complete_cells) %>% summarise(n1 = sum(n1), n2 = sum(n2))
+pct <- function(x, n) round(100 * x / n, 2)
+total_all <- c(v1 = nrow(lists_v1), v2 = nrow(lists_v2))   # every complete checklist with a cell
+
+curation_stats <- species_table %>%
+  select(species, scientific, tax_order) %>%
+  #complete-coverage cells
+  left_join(detections %>%
+              filter(cell_id %in% complete_cells) %>%
+              inner_join(cell_effort, by = "cell_id") %>%
+              mutate(change = 100 * (d2 / n2 - d1 / n1)) %>%
+              group_by(species) %>%
+              summarise(cells_complete = n(),
+                        cells_v1 = sum(d1 > 0), cells_v2 = sum(d2 > 0),
+                        cells_both = sum(d1 > 0 & d2 > 0),
+                        cells_v1_only = sum(d1 > 0 & d2 == 0), cells_v2_only = sum(d1 == 0 & d2 > 0),
+                        lists_v1 = sum(d1), lists_v2 = sum(d2),
+                        mean_change = round(mean(change), 1), median_change = round(median(change), 1),
+                        cells_up = sum(change > 10), cells_down = sum(change < -10),
+                        cells_little = sum(abs(change) <= 10),
+                        .groups = "drop"),
+            by = "species") %>%
+  #all cells with checklists in both versions (complete and partial coverage)
+  left_join(detections %>% group_by(species) %>% summarise(cells_in_both_versions = n(), .groups = "drop"),
+            by = "species") %>%
+  #every complete checklist, in any cell
+  left_join(rec_v1 %>% group_by(species) %>% summarise(all_lists_v1 = n_distinct(list_id)), by = "species") %>%
+  left_join(rec_v2 %>% group_by(species) %>% summarise(all_lists_v2 = n_distinct(list_id)), by = "species") %>%
+  mutate(across(c(cells_complete:cells_little, -mean_change, -median_change, cells_in_both_versions,
+                  all_lists_v1, all_lists_v2), ~ replace_na(.x, 0L)),
+         freq_v1     = pct(lists_v1, total_complete$n1),
+         freq_v2     = pct(lists_v2, total_complete$n2),
+         freq_change = round(freq_v2 - freq_v1, 2),
+         all_freq_v1 = pct(all_lists_v1, total_all[["v1"]]),
+         all_freq_v2 = pct(all_lists_v2, total_all[["v2"]]),
+         suggested_view = cells_complete >= min_cells,
+         reason = case_when(cells_complete == 0       ~ "No records in complete-coverage cells",
+                            cells_complete < min_cells ~ paste0("Data deficient: recorded in ", cells_complete,
+                                                                " of ", length(complete_cells), " complete-coverage cells"),
+                            TRUE                       ~ "")) %>%
+  #SoIB status and photo
+  left_join(species_table %>%
+              transmute(species,
+                        soib_priority = map_chr(details, ~ .x[["SoIB priority"]] %||% NA_character_),
+                        long_term_trend = map_chr(details, ~ .x[["Long-term trend"]] %||% NA_character_),
+                        current_trend = map_chr(details, ~ .x[["Current annual trend"]] %||% NA_character_),
+                        iucn = map_chr(details, ~ .x[["IUCN category"]] %||% NA_character_),
+                        endemicity = map_chr(details, ~ .x[["Endemicity"]] %||% NA_character_),
+                        habitat = map_chr(details, ~ .x[["Habitat"]] %||% NA_character_),
+                        migratory_status = map_chr(details, ~ .x[["Migratory status"]] %||% NA_character_),
+                        soib_source = soib_sheet, photo = has_image, photo_credit = credit),
+            by = "species") %>%
+  arrange(tax_order)
+
+#your choices from the last run
+read_logical <- function(x) as.logical(toupper(trimws(as.character(x))))
+curated <- if (file.exists(curation_file)) {
+  read_excel(curation_file, sheet = "Species") %>%
+    transmute(species, view = read_logical(view), notes = as.character(notes)) %>%
+    filter(!is.na(species))
+} else tibble(species = character(), view = logical(), notes = character())
+
+curation <- curation_stats %>%
+  left_join(curated, by = "species") %>%
+  mutate(new_species = !species %in% curated$species,
+         view = if_else(is.na(view), suggested_view, view),
+         notes = replace_na(notes, "")) %>%
+  relocate(species, scientific, view, suggested_view, reason, notes, .before = 1) %>%
+  relocate(new_species, tax_order, .after = last_col())
+
+curation_notes <- tibble(
+  column = c("view", "suggested_view", "reason", "notes",
+             "cells_complete", "cells_v1 / cells_v2", "cells_both / cells_v1_only / cells_v2_only",
+             "lists_v1 / lists_v2", "freq_v1 / freq_v2 / freq_change",
+             "mean_change / median_change", "cells_up / cells_down / cells_little",
+             "cells_in_both_versions", "all_lists_v1 / all_lists_v2", "all_freq_v1 / all_freq_v2",
+             "soib_priority ... migratory_status", "soib_source", "photo / photo_credit",
+             "new_species", "tax_order"),
+  meaning = c("TRUE: on the page; FALSE: left out. Edit this column; your values are kept on the next run",
+              paste0("TRUE if recorded in at least ", min_cells, " complete-coverage cells (min_cells in kba-atlas.R)"),
+              "Why suggested_view is FALSE",
+              "Your notes; kept on the next run",
+              paste0("Complete-coverage cells (v2 checklists >= v1; ", length(complete_cells),
+                     " cells) where the species was recorded in either version"),
+              "Complete-coverage cells with a record in v1 / v2",
+              "Complete-coverage cells with a record in both versions / only v1 / only v2",
+              "Complete checklists with the species in complete-coverage cells",
+              paste0("Pooled reporting frequency (%) in complete-coverage cells (", total_complete$n1, " v1 and ",
+                     total_complete$n2, " v2 checklists), and v2 - v1 in percentage points"),
+              "Mean (the Kerala average on the page) and median of the per-cell change, percentage points",
+              "Complete-coverage cells with a change above +10, below -10, or within +/-10 percentage points",
+              "Cells with checklists in both versions (complete and partial coverage) with a record",
+              "Complete checklists with the species anywhere (all cells)",
+              paste0("Reporting frequency (%) over all complete checklists (", total_all[["v1"]], " v1 and ",
+                     total_all[["v2"]], " v2)"),
+              "State of India's Birds 2023 status",
+              "SoIB sheet used: Kerala, or India for species not assessed for Kerala",
+              "Photo available for the page / photographer",
+              "TRUE if the species was not in the file before this run (view set to suggested_view)",
+              "eBird taxonomic order"))
+
+write_curation <- function() {
+  wb <- createWorkbook()
+  addWorksheet(wb, "Species")
+  writeData(wb, "Species", curation, headerStyle = createStyle(textDecoration = "bold", fgFill = "#D9D9D9",
+                                                                border = "bottom"), withFilter = TRUE)
+  freezePane(wb, "Species", firstRow = TRUE, firstCol = TRUE)
+  setColWidths(wb, "Species", cols = seq_along(curation), widths = "auto")
+  setColWidths(wb, "Species", cols = match(c("species", "scientific", "reason", "notes"), names(curation)),
+               widths = c(28, 30, 50, 30))
+  view_col <- match("view", names(curation))
+  addStyle(wb, "Species", createStyle(fgFill = "#FFC7CE"), rows = which(!curation$view) + 1, cols = view_col)
+  addStyle(wb, "Species", createStyle(fgFill = "#C6EFCE"), rows = which(curation$view) + 1, cols = view_col)
+  dataValidation(wb, "Species", cols = view_col, rows = 2:(nrow(curation) + 1), type = "list",
+                 value = "\"TRUE,FALSE\"")
+  addWorksheet(wb, "Notes")
+  writeData(wb, "Notes", curation_notes, headerStyle = createStyle(textDecoration = "bold", fgFill = "#D9D9D9"))
+  setColWidths(wb, "Notes", cols = 1:2, widths = c(44, 120))
+  saveWorkbook(wb, curation_file, overwrite = TRUE)
+}
+tryCatch(write_curation(),
+         error = function(e) warning("Could not update ", curation_file, " (open in Excel?): ",
+                                     conditionMessage(e), call. = FALSE))
+
+#the page shows the species with view = TRUE
+hidden <- curation %>% filter(!view)
+species_table <- species_table %>% filter(species %in% curation$species[curation$view])
+detections    <- detections %>% filter(species %in% species_table$species)
+
+message(curation_file, ": ", nrow(curation), " species, ", nrow(species_table), " on the page, ",
+        nrow(hidden), " left out (", sum(!curation$suggested_view), " data deficient); ",
+        sum(curation$new_species), " new to the file")
+
+
 # Write the site folder ----------------------------------------------------------------
 
 #no stale files from an earlier run (freq/ and cells.json were used before the two views)
@@ -302,7 +452,9 @@ kerala_bounds <- list(c(min(kerala_bbox[["ymin"]], cell_table_all$ymin), min(ker
                       c(max(kerala_bbox[["ymax"]], cell_table_all$ymin + cell_size),
                         max(kerala_bbox[["xmax"]], cell_table_all$xmin + cell_size)))
 
-#photos of the species in the page only
+#photos of the species in the page only (and none left over from species no longer on it)
+old_images <- setdiff(list.files(file.path(site_dir, "images")), basename(species_table$image))
+invisible(file.remove(file.path(site_dir, "images", old_images)))
 invisible(file.copy(species_table$image_source[species_table$has_image],
                     file.path(site_dir, species_table$image[species_table$has_image]), overwrite = TRUE))
 
@@ -311,7 +463,8 @@ period_label <- function(ebd) {
   years <- range(lubridate::year(ebd$OBSERVATION.DATE), na.rm = TRUE)
   if (years[1] == years[2]) as.character(years[1]) else paste0(years[1], "\u2013", years[2])
 }
-labels <- list(v1 = period_label(ebd_v1), v2 = period_label(ebd_v2), season = str_to_title(season))
+labels <- list(v1 = period_label(ebd_v1), v2 = period_label(ebd_v2), season = str_to_title(season),
+               min_cells = min_cells, n_hidden = nrow(hidden), n_dd = sum(!curation$suggested_view))
 
 
 # HTML ---------------------------------------------------------------------------------
@@ -526,7 +679,8 @@ html_template <- r"---(<!doctype html>
     <li><b>Change</b>: v2 reporting frequency minus v1, in percentage points.</li>
     <li><b>Cells shown</b>: only cells where v2 has at least as many complete checklists as v1. Cells still being sampled are left out.</li>
     <li><b>Kerala average change</b>: the change averaged over the cells where the species was recorded in either version.</li>
-    <li>Species appear once they have records in the cells shown; the list will grow as v2 data comes in.</li>
+    <li><b>Species left out</b>: <span class="lbl-nhidden"></span> species, mostly data deficient ones
+        recorded in fewer than <span class="lbl-min"></span> of the cells shown. They will be added as v2 data comes in.</li>
   </ul>
   <p style="color:var(--muted);font-size:12px">Data: eBird checklists from the Kerala Bird Atlas. Species status: State of India's Birds 2023.
      District boundaries: &copy; OpenStreetMap contributors.</p>
@@ -747,6 +901,8 @@ const about = document.getElementById("about");
 document.querySelectorAll(".lbl-v1").forEach(e => e.textContent = LABELS.v1);
 document.querySelectorAll(".lbl-v2").forEach(e => e.textContent = LABELS.v2);
 document.querySelectorAll(".lbl-season").forEach(e => e.textContent = LABELS.season.toLowerCase());
+document.querySelectorAll(".lbl-min").forEach(e => e.textContent = LABELS.min_cells);
+document.querySelectorAll(".lbl-nhidden").forEach(e => e.textContent = LABELS.n_hidden);
 document.getElementById("about-btn").addEventListener("click", () => about.showModal());
 about.querySelector(".about-close").addEventListener("click", () => about.close());
 about.addEventListener("click", e => { if (e.target === about) about.close(); });
